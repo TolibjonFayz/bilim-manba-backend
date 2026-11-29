@@ -1,36 +1,32 @@
 import {
+  BadRequestException,
   Injectable,
   Logger,
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectConnection } from '@nestjs/sequelize';
-import { spawn } from 'child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import { timingSafeEqual } from 'crypto';
 import { QueryTypes } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { AudioService } from '../audio/audio.service';
 import { CloudflareService } from '../cloudflare/cloudflare.service';
 import { InstagramService } from '../publishing/instagram.service';
 import { TelegramService } from '../publishing/telegram.service';
-import { compose, renderBase, renderOutro, renderSubtitle, W, H } from './video-frames';
-import { buildSegments, clipEnd, clipFrames, concatList } from './video-tools';
 
 const MIN_MS = 60 * 1000;
-const BOOT_DELAY_MS = 6 * MIN_MS;
+const BOOT_DELAY_MS = 5 * MIN_MS;
 const TICK_MS = 15 * MIN_MS;
 const FRESH_DAYS = 3;
 const MAX_FAILS = 3;
-const TARGET_SEC = 45;
-const OUTRO_SEC = 3.5;
-const FFMPEG_TIMEOUT_MS = 20 * MIN_MS;
+const MAX_BYTES = 40 * 1024 * 1024;
 
 const K = {
   enabled: 'video_auto', // 'off' — o'chirilgan; yo'q — yoqilgan
   telegram: 'video_tg',
   instagram: 'video_ig',
+  workerSeen: 'video_worker_seen',
 };
 
 export type VideoRow = {
@@ -47,53 +43,24 @@ export type VideoRow = {
   createdAt: string;
 };
 
-/** ffmpeg bajariladigan fayli (ffmpeg-static; Render'da ham ishlaydi) */
-function ffmpegPath(): string {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const p = require('ffmpeg-static') as string | null;
-  if (!p) throw new Error('ffmpeg topilmadi (ffmpeg-static)');
-  return p;
-}
-
-function runFfmpeg(args: string[], cwd: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(ffmpegPath(), args, { cwd });
-    let err = '';
-    proc.stderr.on('data', (d) => {
-      err = (err + String(d)).slice(-2000);
-    });
-    const timer = setTimeout(() => {
-      proc.kill('SIGKILL');
-      reject(new Error('ffmpeg juda uzoq ishladi'));
-    }, FFMPEG_TIMEOUT_MS);
-    proc.on('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    proc.on('close', (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve();
-      else reject(new Error(`ffmpeg (${code}): ${err.split('\n').slice(-4).join(' ').slice(0, 300)}`));
-    });
-  });
-}
-
 /**
- * Avtomatik qisqa video (Reels): yangi maqolaning audiosi tayyor bo'lgach
- * serverda 9:16 video yasaladi (muqova, sarlavha, subtitrlar, audio boshi
- * ~45 s, "bilimmanba.uz" yakuniy kadri), R2'ga yuklanadi va Telegram kanal
- * hamda Instagram Reels'ga joylanadi. Har maqola uchun bir marta.
+ * Avtomatik qisqa video (Reels). Video Render serverida YASALMAYDI (bepul
+ * tarif 512 MB — 2026-11-29 jarayonni o'ldirdi): uni GitHub Actions ishchisi
+ * (.github/workflows/video.yml, scripts/video-worker.mjs) har 30 daqiqada
+ * yasaydi. Bu servis faqat:
+ *  - ishchiga navbatdagi maqolani beradi (yangi, audiosi bor, videosi yo'q);
+ *  - tayyor MP4ni R2'ga yuklaydi va Telegram + Instagram Reels'ga joylaydi;
+ *  - joylashda xato bo'lsa — 15 daqiqada qayta urinadi (3 martagacha).
  */
 @Injectable()
 export class VideoService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(VideoService.name);
   private timer?: NodeJS.Timeout;
-  private running = false;
+  private publishing = new Set<number>();
   private lastTick: { at: string; result: string; reason: string; articleId?: number } | null = null;
-  /** Testlar uchun: soxta fetch (muqova va logo) */
-  fetchOverride?: typeof fetch;
 
   constructor(
+    private readonly config: ConfigService,
     @InjectConnection() private readonly sequelize: Sequelize,
     private readonly audio: AudioService,
     private readonly cloudflare: CloudflareService,
@@ -102,9 +69,6 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    // 2026-11-29: Render bepul tarifida (512 MB) server ichida video yasash
-    // xotirani to'ldirib, jarayonni o'ldirdi — fon ishi faqat VIDEO_LOOP=on bo'lsa
-    if (process.env.VIDEO_LOOP !== 'on') return;
     this.timer = setTimeout(() => void this.loop(), BOOT_DELAY_MS);
     this.timer.unref();
   }
@@ -150,9 +114,20 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     return (await this.get(key)) !== 'off';
   }
 
-  // ---------- navbat ----------
+  // ---------- ishchi (GitHub Actions) ----------
 
-  /** Yangi (≤3 kun), audiosi bor, videosi hali yo'q (yoki xato, <3 urinish) */
+  /** Ishchi kaliti: env VIDEO_WORKER_TOKEN (yo'q bo'lsa — ishchi ishlamaydi) */
+  checkWorker(token?: string | null) {
+    const want = (this.config.get<string>('VIDEO_WORKER_TOKEN') ?? '').trim();
+    const got = String(token ?? '').trim();
+    const ok =
+      want.length >= 16 &&
+      got.length === want.length &&
+      timingSafeEqual(Buffer.from(got), Buffer.from(want));
+    if (!ok) throw new BadRequestException("Ishchi kaliti noto'g'ri");
+  }
+
+  /** Yangi (≤3 kun), audiosi bor, videosi hali yasalmagan (xato bo'lsa <3 urinish) */
   async nextArticleId(now = new Date()): Promise<number | null> {
     const rows = await this.sequelize.query<{ id: number }>(
       `SELECT a.id FROM articles a
@@ -160,7 +135,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
          LEFT JOIN article_video v ON v."articleId" = a.id
         WHERE a.status = 'published'
           AND COALESCE(a."scheduledAt", a."createdAt") > :since
-          AND (v."articleId" IS NULL OR (v.error IS NOT NULL AND v.fails < :max))
+          AND (v."articleId" IS NULL OR (v.url IS NULL AND v.fails < :max))
         ORDER BY COALESCE(a."scheduledAt", a."createdAt") DESC
         LIMIT 1`,
       {
@@ -174,87 +149,117 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     return rows[0]?.id ?? null;
   }
 
-  async tick(now = new Date()): Promise<string> {
-    if (this.running) return this.note('skipped', 'oldingisi hali ishlayapti');
-    if (!(await this.on(K.enabled))) return this.note('skipped', "o'chirilgan");
+  /** Ishchiga: navbatdagi maqola (matn, muqova, audio manzili) yoki null */
+  async nextJob(now = new Date()) {
+    await this.set(K.workerSeen, now.toISOString());
+    if (!(await this.on(K.enabled))) return null;
     const id = await this.nextArticleId(now);
-    if (!id) return this.note('idle', "yangi maqolalar uchun video tayyor");
-    return this.process(id);
+    if (!id) return null;
+    const src = await this.audio.videoSource(id);
+    const [au] = await this.sequelize.query<{ url: string }>(
+      'SELECT url FROM article_audio WHERE "articleId" = :id',
+      { replacements: { id }, type: QueryTypes.SELECT },
+    );
+    return { articleId: id, ...src, audioUrl: au.url };
   }
 
-  /** Admin: bitta maqola uchun hozir (qayta) yasash va joylash — fonda */
-  runNow(articleId?: number) {
-    if (this.running) return { started: false, reason: 'Hozir video yasalyapti' };
-    void (async () => {
-      if (articleId) {
-        await this.sequelize.query('DELETE FROM article_video WHERE "articleId" = :id', {
-          replacements: { id: articleId },
-        });
-        await this.process(articleId);
-      } else await this.tick();
-    })().catch((err) => this.logger.warn(`Video (qo'lda): ${err?.message}`));
-    return { started: true };
+  /** Ishchidan tayyor MP4: R2'ga yuklanadi, keyin fonda joylanadi */
+  async acceptVideo(articleId: number, mp4: Buffer, seconds: number) {
+    if (!Buffer.isBuffer(mp4) || mp4.length < 10_000 || mp4.length > MAX_BYTES)
+      throw new BadRequestException("Video fayl noto'g'ri");
+    if (mp4.subarray(4, 8).toString('latin1') !== 'ftyp')
+      throw new BadRequestException('MP4 emas');
+    const [a] = await this.sequelize.query<{ slug: string }>(
+      'SELECT slug FROM articles WHERE id = :id',
+      { replacements: { id: articleId }, type: QueryTypes.SELECT },
+    );
+    if (!a) throw new BadRequestException('Maqola topilmadi');
+    const url = await this.cloudflare.uploadVideo(
+      mp4,
+      `videos/${articleId}-${a.slug}-${Date.now().toString(36)}.mp4`.slice(0, 200),
+    );
+    const secs = Math.round(Number(seconds) || 0) || null;
+    await this.sequelize.query(
+      `INSERT INTO article_video ("articleId", url, seconds, bytes)
+       VALUES (:id, :url, :secs, :bytes)
+       ON CONFLICT ("articleId") DO UPDATE SET url = EXCLUDED.url, seconds = EXCLUDED.seconds,
+         bytes = EXCLUDED.bytes, error = NULL, fails = 0`,
+      { replacements: { id: articleId, url, secs, bytes: mp4.length } },
+    );
+    this.logger.log(`Video qabul qilindi (${articleId}): ${(mp4.length / 1e6).toFixed(1)} MB`);
+    void this.publish(articleId).catch((err) =>
+      this.logger.warn(`Video joylanmadi (${articleId}): ${err?.message}`),
+    );
+    return { url };
   }
 
-  /** Yasash → yuklash → Telegram → Instagram. Xatolar yoziladi, keyingi tekshiruvda qayta */
-  async process(articleId: number): Promise<string> {
-    this.running = true;
+  /** Ishchi yasay olmadi — xato yoziladi (3 martadan keyin navbatdan chiqadi) */
+  async workerFailed(articleId: number, error: string) {
+    const msg = `Yasashda: ${String(error ?? '').slice(0, 400)}`;
+    await this.sequelize.query(
+      `INSERT INTO article_video ("articleId", error, fails) VALUES (:id, :msg, 1)
+       ON CONFLICT ("articleId") DO UPDATE SET error = :msg, fails = article_video.fails + 1`,
+      { replacements: { id: articleId, msg } },
+    );
+    this.note('failed', msg.slice(0, 160), articleId);
+    return { ok: true };
+  }
+
+  // ---------- joylash ----------
+
+  /** Joylashda xato bo'lgan videolar — qayta urinish (yengil, video yasalmaydi) */
+  async tick(): Promise<string> {
+    if (!(await this.on(K.enabled))) return this.note('skipped', "o'chirilgan");
+    const [r] = await this.sequelize.query<{ articleId: number }>(
+      `SELECT "articleId" FROM article_video
+        WHERE url IS NOT NULL AND error IS NOT NULL AND fails < :max
+        ORDER BY "createdAt" DESC LIMIT 1`,
+      { replacements: { max: MAX_FAILS }, type: QueryTypes.SELECT },
+    );
+    if (!r) return this.note('idle', 'joylanmagan video yo\'q');
+    return this.publish(r.articleId);
+  }
+
+  /** Telegram + Instagram Reels (har biri bir marta) */
+  async publish(articleId: number): Promise<string> {
+    if (this.publishing.has(articleId)) return 'skipped';
+    this.publishing.add(articleId);
     const errors: string[] = [];
     try {
-      const [row] = await this.sequelize.query<{ url: string | null; tgPostedAt: any; igPostedAt: any }>(
-        'SELECT url, "tgPostedAt", "igPostedAt" FROM article_video WHERE "articleId" = :id',
+      const [v] = await this.sequelize.query<{ url: string; seconds: number; tgPostedAt: any; igPostedAt: any }>(
+        'SELECT url, seconds, "tgPostedAt", "igPostedAt" FROM article_video WHERE "articleId" = :id AND url IS NOT NULL',
         { replacements: { id: articleId }, type: QueryTypes.SELECT },
       );
-      let url = row?.url ?? null;
-      const src = await this.audio.videoSource(articleId);
-
-      if (!url) {
-        const t0 = Date.now();
-        const { mp4, seconds } = await this.render(articleId, src);
-        url = await this.cloudflare.uploadVideo(
-          mp4,
-          `videos/${articleId}-${src.slug}-${Date.now().toString(36)}.mp4`.slice(0, 200),
-        );
-        await this.sequelize.query(
-          `INSERT INTO article_video ("articleId", url, seconds, bytes)
-           VALUES (:id, :url, :seconds, :bytes)
-           ON CONFLICT ("articleId") DO UPDATE SET url = EXCLUDED.url, seconds = EXCLUDED.seconds, bytes = EXCLUDED.bytes, error = NULL`,
-          { replacements: { id: articleId, url, seconds: Math.round(seconds), bytes: mp4.length } },
-        );
-        this.logger.log(
-          `Video tayyor: ${src.title} (${Math.round(seconds)} s, ${(mp4.length / 1e6).toFixed(1)} MB, ${Math.round((Date.now() - t0) / 1000)} s)`,
-        );
-      }
-      const seconds = await this.videoSeconds(articleId);
-
-      if (!row?.tgPostedAt && this.telegram.configured && (await this.on(K.telegram))) {
+      if (!v) return 'skipped';
+      const meta = await this.meta(articleId);
+      if (!v.tgPostedAt && this.telegram.configured && (await this.on(K.telegram))) {
         try {
-          await this.telegram.sendArticleVideo({ title: src.title, slug: src.slug, url, seconds });
+          await this.telegram.sendArticleVideo({
+            title: meta.title,
+            slug: meta.slug,
+            url: v.url,
+            seconds: Number(v.seconds ?? 0),
+          });
           await this.mark(articleId, 'tgPostedAt');
         } catch (err: any) {
           errors.push(`Telegram: ${err?.message}`);
         }
       }
-      if (!row?.igPostedAt && this.instagram.configured && (await this.on(K.instagram))) {
+      if (!v.igPostedAt && this.instagram.configured && (await this.on(K.instagram))) {
         try {
-          const meta = await this.meta(articleId);
-          await this.instagram.publishReel(url, this.instagram.buildCaption(meta));
+          await this.instagram.publishReel(v.url, this.instagram.buildCaption(meta));
           await this.mark(articleId, 'igPostedAt');
         } catch (err: any) {
           errors.push(`Instagram: ${err?.message}`);
         }
       }
-    } catch (err: any) {
-      errors.push(String(err?.message ?? err));
     } finally {
-      this.running = false;
+      this.publishing.delete(articleId);
     }
-
     if (errors.length) {
       const msg = errors.join(' · ').slice(0, 500);
       await this.sequelize.query(
-        `INSERT INTO article_video ("articleId", error, fails) VALUES (:id, :msg, 1)
-         ON CONFLICT ("articleId") DO UPDATE SET error = :msg, fails = article_video.fails + 1`,
+        'UPDATE article_video SET error = :msg, fails = fails + 1 WHERE "articleId" = :id',
         { replacements: { id: articleId, msg } },
       );
       this.logger.warn(`Video (${articleId}): ${msg}`);
@@ -263,7 +268,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     await this.sequelize.query('UPDATE article_video SET error = NULL WHERE "articleId" = :id', {
       replacements: { id: articleId },
     });
-    return this.note('done', 'video tayyor va joylandi', articleId);
+    return this.note('done', 'video joylandi', articleId);
   }
 
   private async mark(id: number, col: 'tgPostedAt' | 'igPostedAt') {
@@ -272,74 +277,22 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  private async videoSeconds(id: number) {
-    const [r] = await this.sequelize.query<{ seconds: number }>(
-      'SELECT seconds FROM article_video WHERE "articleId" = :id',
-      { replacements: { id }, type: QueryTypes.SELECT },
-    );
-    return Number(r?.seconds ?? 0);
-  }
-
   private async meta(id: number) {
-    const [a] = await this.sequelize.query<{ title: string; excerpt: string; tags: string; category: string | null }>(
-      `SELECT a.title, a.excerpt, a.tags, c.name AS category FROM articles a
+    const [a] = await this.sequelize.query<{ title: string; slug: string; excerpt: string; tags: string; category: string | null }>(
+      `SELECT a.title, a.slug, a.excerpt, a.tags, c.name AS category FROM articles a
          LEFT JOIN categories c ON c.id = a."categoryId" WHERE a.id = :id`,
       { replacements: { id }, type: QueryTypes.SELECT },
     );
-    return { title: a.title, excerpt: a.excerpt, tags: a.tags, category: { name: a.category ?? undefined } };
-  }
-
-  /** Kadrlar (satori + sharp) + ffmpeg → MP4 (720×1280, H.264 + AAC) */
-  async render(
-    articleId: number,
-    src: { title: string; category: string | null; coverImage: string | null; seconds: number; text: string },
-    target = TARGET_SEC,
-  ): Promise<{ mp4: Buffer; seconds: number }> {
-    const segments = buildSegments(src.text, src.seconds);
-    const clip = clipEnd(segments, target, src.seconds);
-    const frames = clipFrames(segments, clip);
-    if (!frames.length) throw new Error("Subtitr uchun matn yo'q");
-
-    const dir = await mkdtemp(join(tmpdir(), `bm-video-${articleId}-`));
-    try {
-      const fetcher = this.fetchOverride ?? fetch;
-      const base = await renderBase(src, fetcher);
-      const list: { file: string; duration: number }[] = [];
-      for (let i = 0; i < frames.length; i++) {
-        const file = `f${String(i).padStart(3, '0')}.jpg`;
-        await writeFile(join(dir, file), await compose(base, await renderSubtitle(frames[i].text)));
-        list.push({ file, duration: frames[i].duration });
-      }
-      await writeFile(join(dir, 'outro.jpg'), await compose(base, await renderOutro()));
-      list.push({ file: 'outro.jpg', duration: OUTRO_SEC });
-      await writeFile(join(dir, 'list.txt'), concatList(list));
-      await writeFile(join(dir, 'audio.mp3'), await this.audio.audioBytes(articleId));
-
-      const total = clip + OUTRO_SEC;
-      const fade = Math.max(0, clip - 0.6).toFixed(2);
-      await runFfmpeg(
-        [
-          '-hide_banner', '-loglevel', 'error', '-y',
-          '-f', 'concat', '-safe', '0', '-i', 'list.txt',
-          '-i', 'audio.mp3',
-          '-filter_complex',
-          `[0:v]fps=25,format=yuv420p,scale=${W}:${H}[v];[1:a]atrim=0:${clip.toFixed(2)},afade=t=out:st=${fade}:d=0.6,apad[a]`,
-          '-map', '[v]', '-map', '[a]',
-          '-t', total.toFixed(2),
-          '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'stillimage', '-crf', '24',
-          '-c:a', 'aac', '-b:a', '128k', '-ar', '44100',
-          '-movflags', '+faststart', '-threads', '1',
-          'out.mp4',
-        ],
-        dir,
-      );
-      return { mp4: await readFile(join(dir, 'out.mp4')), seconds: total };
-    } finally {
-      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    return { ...a, category: { name: a.category ?? undefined } };
   }
 
   // ---------- admin ----------
+
+  /** Admin: joylanmay qolgan videoni qayta joylash (fonda) */
+  runNow() {
+    void this.tick().catch((err) => this.logger.warn(`Video (qo'lda): ${err?.message}`));
+    return { started: true };
+  }
 
   async settings(body: { enabled?: boolean; telegram?: boolean; instagram?: boolean }) {
     if (typeof body.enabled === 'boolean') await this.set(K.enabled, body.enabled ? 'on' : 'off');
@@ -362,7 +315,8 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       instagram: await this.on(K.instagram),
       telegramConfigured: this.telegram.configured,
       instagramConfigured: this.instagram.configured,
-      running: this.running,
+      workerConfigured: (this.config.get<string>('VIDEO_WORKER_TOKEN') ?? '').trim().length >= 16,
+      workerSeenAt: await this.get(K.workerSeen),
       lastTick: this.lastTick,
       pending: (await this.nextArticleId()) !== null,
       recent,

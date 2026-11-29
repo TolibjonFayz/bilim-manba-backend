@@ -51,40 +51,56 @@ check("clipFrames: davomiyliklar yig'indisi = klip", Math.abs(sum - clip) < 1e-6
 const list = concatList([{ file: "f000.jpg", duration: 1.5 }, { file: "outro.jpg", duration: 3.5 }]);
 check("concatList: fayl + duration, oxirgisi takrorlanadi", list === "file 'f000.jpg'\nduration 1.500\nfile 'outro.jpg'\nduration 3.500\nfile 'outro.jpg'\n", JSON.stringify(list));
 
-// ---------- 2) Nest + PGlite ----------
+// ---------- 2) Video yasash (ishchi qismi, haqiqiy ffmpeg) ----------
+const { renderVideo } = require(BE + "dist/video/video-render");
+const { raw } = require("express");
+const RATE = 24000;
+const sine = (sec) => { const n = Math.round(RATE * sec); const a = new Int16Array(n); for (let i = 0; i < n; i++) a[i] = Math.round(6000 * Math.sin((2 * Math.PI * 330 * i) / RATE)); return a; };
+const mp3 = await toMp3(sine(60), RATE);
+const cover = await sharp({ create: { width: 900, height: 600, channels: 3, background: "#3366aa" } }).jpeg().toBuffer();
+const imgFetch = async () => new Response(cover, { headers: { "content-type": "image/jpeg" } });
+const t0 = Date.now();
+const { mp4, seconds: vsec } = await renderVideo({ src: { title: "Qora tuynuk", category: "Fan", coverImage: "https://img.test/c.jpg", seconds: 60, text }, audio: mp3, fetcher: imgFetch });
+const dir = mkdtempSync(join(tmpdir(), "bmv-"));
+writeFileSync(join(dir, "v.mp4"), mp4);
+const probe = spawnSync(ffmpeg, ["-hide_banner", "-i", join(dir, "v.mp4")], { encoding: "utf8" }).stderr;
+rmSync(dir, { recursive: true, force: true });
+const dur = (() => { const m = /Duration: (\d+):(\d+):([\d.]+)/.exec(probe); return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : 0; })();
+check("renderVideo: H.264 720x1280 + AAC", /Video: h264/.test(probe) && /720x1280/.test(probe) && /Audio: aac/.test(probe), probe.split("\n").filter((l) => /Stream|Duration/.test(l)).join(" | "));
+check("renderVideo: ~45 s klip + 3.5 s yakuniy kadr", dur > 42 && dur < 52 && Math.abs(dur - vsec) < 1, `${dur} s, ${((Date.now() - t0) / 1000).toFixed(1)} s ichida`);
+check("renderVideo: hajmi ≤ 20 MB (Telegram URL limiti)", mp4.length < 20e6 && mp4.length > 50e3, `${(mp4.length / 1e6).toFixed(2)} MB`);
+
+// ---------- 3) Backend: navbat, qabul qilish, joylash (PGlite + HTTP) ----------
+const TOKEN = "worker-secret-1234567890";
 const db = await PGlite.create();
 const server = new PGLiteSocketServer({ db, port: 5561, host: "127.0.0.1" });
 await server.start();
 const mod = await Test.createTestingModule({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, load: [() => ({ CF_R2_PUBLIC_URL: "https://pub-test.r2.dev", TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHANNEL_ID: "@kanal" })] }),
+    ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, load: [() => ({ CF_R2_PUBLIC_URL: "https://pub-test.r2.dev", TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHANNEL_ID: "@kanal", VIDEO_WORKER_TOKEN: TOKEN })] }),
     SequelizeModule.forRoot({ dialect: "postgres", host: "127.0.0.1", port: 5561, username: "postgres", password: "postgres", database: "postgres", autoLoadModels: true, synchronize: true, logging: false, pool: { max: 1 } }),
     DatabaseModule, ArticlesModule, AdminModule,
   ],
 }).compile();
 const app = mod.createNestApplication({ logger: ["error"] });
-await app.init();
+app.setGlobalPrefix("api");
+app.use("/api/video-worker", raw({ type: "video/mp4", limit: "40mb" }));
+await app.listen(3561, "127.0.0.1");
+const API = "http://127.0.0.1:3561/api";
 for (const S of [QuizService, DraftsService, ChannelQuizService, DigestService, AudioService]) clearTimeout(app.get(S).timer);
 const video = app.get(VideoService); clearTimeout(video.timer);
 await new Promise((r) => setTimeout(r, 300));
 check("VideoService o'sha AudioService'dan foydalanadi", video.audio === app.get(AudioService));
 
-// Soxta tashqi dunyo: R2 matn va audio, muqova rasmi, Telegram, Instagram, R2 yuklash
-const RATE = 24000;
-const sine = (sec) => { const n = Math.round(RATE * sec); const a = new Int16Array(n); for (let i = 0; i < n; i++) a[i] = Math.round(6000 * Math.sin((2 * Math.PI * 330 * i) / RATE)); return a; };
-const mp3 = await toMp3(sine(60), RATE);
-const cover = await sharp({ create: { width: 900, height: 600, channels: 3, background: "#3366aa" } }).jpeg().toBuffer();
 const texts = {};
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const u = String(url);
   if (u.startsWith("https://r2.test/") && u.endsWith(".json")) return new Response(JSON.stringify({ message: texts[u] }));
-  if (u.startsWith("https://r2.test/") && u.endsWith(".mp3")) return new Response(mp3, { headers: { "content-type": "audio/mpeg" } });
   return realFetch(url, init);
 };
-video.fetchOverride = async (url) => new Response(cover, { headers: { "content-type": "image/jpeg" } });
 const uploads = [];
-video.cloudflare.uploadVideo = async (buf, key) => { uploads.push({ key, buf }); return `https://pub-test.r2.dev/${key}`; };
+video.cloudflare.uploadVideo = async (buf, key) => { uploads.push({ key, size: buf.length }); return `https://pub-test.r2.dev/${key}`; };
 const tgCalls = [];
 const tgs = app.get(TelegramService);
 tgs.call = async (method, body) => { tgCalls.push({ method, body }); return { ok: true }; };
@@ -108,53 +124,51 @@ const OLD = await mk("eski", 10);
 const NOAUDIO = await mk("audiosiz", 0, false);
 const A = await mk("yangi", 1);
 
-check("navbat: faqat yangi + audiosi bor maqola", (await video.nextArticleId()) === A.id);
+const get = (path, token = TOKEN) => realFetch(`${API}${path}`, { headers: { "x-worker-token": token } });
+check("ishchi: kalitsiz → 400", (await get("/video-worker/next", "")).status === 400);
+check("ishchi: noto'g'ri kalit → 400", (await get("/video-worker/next", "worker-secret-0000000000")).status === 400);
+const nx = await (await get("/video-worker/next")).json();
+check("ishchi: navbatda yangi + audiosi bor maqola, matn va audio manzili bilan", nx.job?.articleId === A.id && nx.job.audioUrl === "https://r2.test/yangi.mp3" && nx.job.text.startsWith("Qora tuynuk yangi.") && nx.job.seconds === 60 && nx.job.coverImage === "https://img.test/c.jpg", JSON.stringify(nx).slice(0, 200));
+let st = await video.status();
+check("status: ishchi ulangan vaqti yozildi", st.workerConfigured && st.workerSeenAt && Date.now() - Date.parse(st.workerSeenAt) < 60000);
 
-const t0 = Date.now();
-const r1 = await video.tick();
-const sec = ((Date.now() - t0) / 1000).toFixed(1);
-check("tick: video yasaldi, Telegram ketdi, Instagram xato → 'failed'", r1 === "failed" && uploads.length === 1, `${r1}, ${sec} s`);
-const up = uploads[0];
-check("R2 kaliti videos/<id>-<slug>-…mp4", up && up.key.startsWith(`videos/${A.id}-yangi-`) && up.key.endsWith(".mp4"), up?.key);
-
-// Haqiqiy MP4ni ffmpeg bilan o'qiymiz
-const dir = mkdtempSync(join(tmpdir(), "bmv-"));
-writeFileSync(join(dir, "v.mp4"), up.buf);
-const probe = spawnSync(ffmpeg, ["-hide_banner", "-i", join(dir, "v.mp4")], { encoding: "utf8" }).stderr;
-rmSync(dir, { recursive: true, force: true });
-const dur = (() => { const m = /Duration: (\d+):(\d+):([\d.]+)/.exec(probe); return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : 0; })();
-check("MP4: H.264 720x1280 + AAC", /Video: h264/.test(probe) && /720x1280/.test(probe) && /Audio: aac/.test(probe), probe.split("\n").filter((l) => /Stream|Duration/.test(l)).join(" | "));
-check("MP4: ~45 s klip + 3.5 s yakuniy kadr", dur > 42 && dur < 52, `${dur} s`);
-check("MP4: hajmi ≤ 20 MB (Telegram URL limiti)", up.buf.length < 20e6 && up.buf.length > 50e3, `${(up.buf.length / 1e6).toFixed(2)} MB`);
-
+const post = (path, body, type = "video/mp4") => realFetch(`${API}${path}`, { method: "POST", headers: { "x-worker-token": TOKEN, "Content-Type": type }, body });
+check("qabul: MP4 bo'lmagan fayl → 400", (await post(`/video-worker/${A.id}?seconds=48`, Buffer.alloc(20000, 1))).status === 400);
+const upRes = await post(`/video-worker/${A.id}?seconds=${vsec.toFixed(1)}`, mp4);
+const upJson = await upRes.json();
+check("qabul: haqiqiy MP4 (HTTP, xom tana) → R2 manzili", upRes.status === 200 && upJson.url?.startsWith(`https://pub-test.r2.dev/videos/${A.id}-yangi-`) && uploads[0]?.size === mp4.length, JSON.stringify(upJson));
+const rowOf = async (id) => (await db.query(`SELECT * FROM article_video WHERE "articleId" = $1`, [id])).rows[0];
+let row;
+for (let i = 0; i < 50; i++) { row = await rowOf(A.id); if (row?.error) break; await new Promise((x) => setTimeout(x, 100)); }
 const vids = tgCalls.filter((c) => c.method === "sendVideo");
-check("Telegram: sendVideo — kanal, URL, 720x1280, davomiylik, 2 tugma", vids.length === 1 && vids[0].body.chat_id === "@kanal" && vids[0].body.video === `https://pub-test.r2.dev/${up.key}` && vids[0].body.width === 720 && vids[0].body.height === 1280 && vids[0].body.duration > 40 && vids[0].body.supports_streaming && vids[0].body.reply_markup.inline_keyboard.length === 2 && /utm_medium%3Dvideo_site|utm_medium=video_site/.test(JSON.stringify(vids[0].body.reply_markup)), JSON.stringify(vids[0]?.body).slice(0, 300));
-let row = (await db.query(`SELECT * FROM article_video WHERE "articleId" = $1`, [A.id])).rows[0];
-check("jadval: url, tgPostedAt bor; igPostedAt yo'q; xato yozildi, fails=1", row.url && row.tgPostedAt && !row.igPostedAt && /Instagram/.test(row.error) && row.fails === 1, JSON.stringify({ ...row, url: !!row.url }));
+check("Telegram: sendVideo — kanal, URL, 720x1280, davomiylik, 2 tugma", vids.length === 1 && vids[0].body.chat_id === "@kanal" && vids[0].body.video === upJson.url && vids[0].body.width === 720 && vids[0].body.height === 1280 && vids[0].body.duration > 40 && vids[0].body.supports_streaming && vids[0].body.reply_markup.inline_keyboard.length === 2 && /video_site/.test(JSON.stringify(vids[0].body.reply_markup)), JSON.stringify(vids[0]?.body).slice(0, 300));
+check("jadval: url, tgPostedAt bor; Instagram xatosi yozildi, fails=1", row.url && row.tgPostedAt && !row.igPostedAt && /Instagram/.test(row.error) && row.fails === 1, JSON.stringify({ ...row, url: !!row.url }));
+check("navbat: videosi bor maqola ishchiga qayta berilmaydi", (await video.nextArticleId()) === null);
 
-// Qayta urinish: Instagram tuzaldi — video qayta yasalmaydi, Telegram takrorlanmaydi
 igFail = false;
-check("navbat: xatoli maqola qayta tanlanadi", (await video.nextArticleId()) === A.id);
 const r2 = await video.tick();
-row = (await db.query(`SELECT * FROM article_video WHERE "articleId" = $1`, [A.id])).rows[0];
-check("qayta: Instagram Reels joylandi, xato tozalandi", r2 === "done" && row.igPostedAt && row.error === null && reels.length === 1 && reels[0].url === row.url, r2);
-check("qayta: video qayta yasalmadi, Telegram takrorlanmadi", uploads.length === 1 && tgCalls.filter((c) => c.method === "sendVideo").length === 1);
+row = await rowOf(A.id);
+check("qayta joylash (tick): Instagram Reels chiqdi, xato tozalandi", r2 === "done" && row.igPostedAt && row.error === null && reels.length === 1 && reels[0].url === row.url, r2);
+check("qayta joylash: Telegram takrorlanmadi, qayta yuklanmadi", tgCalls.filter((c) => c.method === "sendVideo").length === 1 && uploads.length === 1);
 check("Reels izohi: sarlavha + hashtaglar", reels[0].caption.startsWith("Qora tuynuk yangi") && /#bilimmanba/.test(reels[0].caption) && /#koinot/.test(reels[0].caption), reels[0].caption.slice(0, 120));
-check("hammasi tayyor → idle", (await video.tick()) === "idle" && (await video.nextArticleId()) === null);
+check("hammasi joylangan → idle", (await video.tick()) === "idle");
 check("eski va audiosiz maqolalarga video yo'q", (await db.query(`SELECT count(*)::int n FROM article_video WHERE "articleId" IN ($1, $2)`, [OLD.id, NOAUDIO.id])).rows[0].n === 0);
 
-// 3 marta xato → navbatdan chiqadi
+// Ishchi 3 marta yasay olmadi → navbatdan chiqadi
 const B = await mk("buzuq", 0);
-video.cloudflare.uploadVideo = async () => { throw new Error("R2 ishlamadi"); };
-for (let i = 0; i < 3; i++) await video.tick();
-row = (await db.query(`SELECT * FROM article_video WHERE "articleId" = $1`, [B.id])).rows[0];
-check("3 ta xatodan keyin navbatdan chiqadi", row.fails === 3 && /R2/.test(row.error) && (await video.nextArticleId()) === null, JSON.stringify(row));
+for (let i = 0; i < 3; i++) {
+  const j = await (await get("/video-worker/next")).json();
+  await post(`/video-worker/${j.job.articleId}/fail`, JSON.stringify({ error: "ffmpeg xato" }), "application/json");
+}
+row = await rowOf(B.id);
+check("ishchi xatosi 3 marta → navbatdan chiqadi", row.fails === 3 && /ffmpeg/.test(row.error) && (await (await get("/video-worker/next")).json()).job === null, JSON.stringify(row));
 
-// Sozlamalar
-let st = await video.settings({ enabled: false });
-check("o'chirish: status.enabled=false, tick 'skipped'", st.enabled === false && (await video.tick()) === "skipped");
+// O'chirilgan bo'lsa ishchiga ish berilmaydi
+await mk("yana", 0);
+st = await video.settings({ enabled: false });
+check("o'chirilgan: ishchiga ish yo'q, tick 'skipped'", st.enabled === false && (await (await get("/video-worker/next")).json()).job === null && (await video.tick()) === "skipped");
 st = await video.settings({ enabled: true, instagram: false });
-check("status: Telegram/Instagram holati, oxirgi videolar", st.enabled && st.telegram && st.instagram === false && st.telegramConfigured && st.recent.length === 2 && st.recent.some((v) => v.articleId === A.id && v.title === "Qora tuynuk yangi"), JSON.stringify({ ...st, recent: st.recent.length }));
+check("status: sozlamalar va oxirgi videolar", st.enabled && st.telegram && st.instagram === false && st.pending && st.recent.some((v) => v.articleId === A.id && v.title === "Qora tuynuk yangi"), JSON.stringify({ ...st, recent: st.recent.length }));
 
 globalThis.fetch = realFetch;
 await app.close(); await server.stop(); await db.close();

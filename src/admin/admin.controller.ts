@@ -345,11 +345,10 @@ export class AdminController {
     return this.video.settings(body ?? {});
   }
 
-  // Navbatdagi yangi maqola uchun hozir (fonda); id berilsa — o'sha maqola qaytadan
+  // Joylanmay qolgan videoni hozir qayta joylash (video GitHub'da yasaladi)
   @Post('video-auto/run')
-  videoAutoRun(@Body() body: { articleId?: number }) {
-    const id = Number(body?.articleId);
-    return this.video.runNow(Number.isFinite(id) && id > 0 ? id : undefined);
+  videoAutoRun() {
+    return this.video.runNow();
   }
 
   // Qisqa video uchun ma'lumot (matn, muqova, audio davomiyligi)

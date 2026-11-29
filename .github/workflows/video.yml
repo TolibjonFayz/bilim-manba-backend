@@ -1,0 +1,53 @@
+# Avtomatik qisqa video (Reels): har 30 daqiqada yangi maqola bormi tekshiradi,
+# bo'lsa video yasab backend'ga yuboradi (backend Telegram + Instagram'ga
+# joylaydi). Render bepul serveri video yasashga sig'maydi, shuning uchun shu yerda.
+# Kerakli secret: VIDEO_WORKER_TOKEN (Render'dagi bilan bir xil).
+name: video
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: video
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Navbatni tekshirish
+        id: check
+        env:
+          TOKEN: ${{ secrets.VIDEO_WORKER_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "VIDEO_WORKER_TOKEN secret yo'q"; exit 1; fi
+          for i in 1 2 3 4; do
+            body=$(curl -s --max-time 90 -H "x-worker-token: $TOKEN" https://bilim-manba-backend.onrender.com/api/video-worker/next) && break
+            sleep 15
+          done
+          echo "$body" | head -c 300; echo
+          if echo "$body" | grep -q '"job":null'; then echo "need=no" >> "$GITHUB_OUTPUT"; else echo "need=yes" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.need == 'yes'
+
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.need == 'yes'
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: O'rnatish va build
+        if: steps.check.outputs.need == 'yes'
+        run: |
+          npm ci --legacy-peer-deps --no-audit --no-fund
+          npm run build
+
+      - name: Video yasash va yuborish
+        if: steps.check.outputs.need == 'yes'
+        env:
+          VIDEO_WORKER_TOKEN: ${{ secrets.VIDEO_WORKER_TOKEN }}
+        run: node scripts/video-worker.mjs
