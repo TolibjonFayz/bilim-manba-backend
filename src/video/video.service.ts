@@ -102,7 +102,9 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    if (process.env.VIDEO_LOOP === 'off') return;
+    // 2026-11-29: Render bepul tarifida (512 MB) server ichida video yasash
+    // xotirani to'ldirib, jarayonni o'ldirdi — fon ishi faqat VIDEO_LOOP=on bo'lsa
+    if (process.env.VIDEO_LOOP !== 'on') return;
     this.timer = setTimeout(() => void this.loop(), BOOT_DELAY_MS);
     this.timer.unref();
   }
