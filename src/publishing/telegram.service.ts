@@ -204,6 +204,33 @@ export class TelegramService {
     return true;
   }
 
+  /** Qisqa video (Reels formati) kanalga — maqola audiosi asosida */
+  async sendArticleVideo(a: {
+    title: string;
+    slug: string;
+    url: string;
+    seconds: number;
+  }) {
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    await this.call('sendVideo', {
+      chat_id: this.channel,
+      video: a.url,
+      width: 720,
+      height: 1280,
+      duration: Math.round(a.seconds),
+      supports_streaming: true,
+      caption: `🎬 <b>${esc(a.title)}</b>
+
+Bir daqiqada qisqacha. To'liq maqola, audio va test — saytda 👇`,
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: this.readButtons(a.slug, 'video', a.title),
+      },
+    });
+    return true;
+  }
+
   /**
    * Maqolani kanalga (yoki chatId berilsa — o'sha chatga, masalan admin
    * sinovi) yuboradi. Instant View yoqilgan bo'lsa: matnli xabar + tepada

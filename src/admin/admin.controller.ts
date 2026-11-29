@@ -32,6 +32,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { PublishingService } from '../publishing/publishing.service';
 import { DigestService } from '../publishing/digest.service';
 import { AudioService } from '../audio/audio.service';
+import { VideoService } from '../video/video.service';
 import { InjectModel } from '@nestjs/sequelize';
 import { Article } from '../articles/models/article.model';
 import { Category } from '../categories/models/category.model';
@@ -57,6 +58,7 @@ export class AdminController {
     private publishing: PublishingService,
     private digest: DigestService,
     private audio: AudioService,
+    private video: VideoService,
     @InjectModel(Article) private articleModel: typeof Article,
     private mailer: MailerService,
   ) {}
@@ -328,6 +330,26 @@ export class AdminController {
   @Post('audio/sample')
   audioSample(@Body() body: { voice?: string }) {
     return this.audio.sample(String(body?.voice ?? ''));
+  }
+
+  // Avtomatik qisqa video (Telegram + Instagram Reels): holat va sozlamalar
+  @Get('video-auto')
+  videoAutoStatus() {
+    return this.video.status();
+  }
+
+  @Put('video-auto')
+  videoAutoSettings(
+    @Body() body: { enabled?: boolean; telegram?: boolean; instagram?: boolean },
+  ) {
+    return this.video.settings(body ?? {});
+  }
+
+  // Navbatdagi yangi maqola uchun hozir (fonda); id berilsa — o'sha maqola qaytadan
+  @Post('video-auto/run')
+  videoAutoRun(@Body() body: { articleId?: number }) {
+    const id = Number(body?.articleId);
+    return this.video.runNow(Number.isFinite(id) && id > 0 ? id : undefined);
   }
 
   // Qisqa video uchun ma'lumot (matn, muqova, audio davomiyligi)

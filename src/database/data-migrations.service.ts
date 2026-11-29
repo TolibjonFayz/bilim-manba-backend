@@ -190,6 +190,20 @@ export class DataMigrationsService implements OnModuleInit {
     await this.sequelize.query(
       'ALTER TABLE article_audio ADD COLUMN IF NOT EXISTS "tgPostedAt" TIMESTAMPTZ',
     );
+    // Avtomatik qisqa video (VideoService): Telegram va Instagram Reels
+    await this.sequelize.query(
+      `CREATE TABLE IF NOT EXISTS article_video (
+        "articleId" INTEGER PRIMARY KEY,
+        url TEXT,
+        seconds INTEGER,
+        bytes INTEGER,
+        "tgPostedAt" TIMESTAMPTZ,
+        "igPostedAt" TIMESTAMPTZ,
+        fails INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+    );
     // Test javoblari serverda tekshiriladi (QuizService.check): kirgan
     // foydalanuvchining har savoldagi BIRINCHI tanlovi — ball shundan hisoblanadi
     await this.sequelize.query(

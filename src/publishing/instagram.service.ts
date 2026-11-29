@@ -258,17 +258,41 @@ export class InstagramService {
   }
 
   /** Konteyner tayyor bo'lishini kutadi (rasmni Instagram o'zi yuklab oladi) */
-  private async waitReady(containerId: string) {
-    for (let i = 0; i < 15; i++) {
-      const s = await this.api('GET', containerId, { fields: 'status_code' });
+  private async waitReady(containerId: string, tries = 15, gapMs = 2000) {
+    for (let i = 0; i < tries; i++) {
+      const s = await this.api('GET', containerId, {
+        fields: 'status_code,status',
+      });
       if (s.status_code === 'FINISHED') return;
       if (s.status_code === 'ERROR' || s.status_code === 'EXPIRED') {
-        throw new Error(`Instagram rasmni qabul qilmadi (${s.status_code})`);
+        throw new Error(
+          `Instagram faylni qabul qilmadi (${s.status_code}${s.status ? ': ' + s.status : ''})`,
+        );
       }
-      await new Promise((r) => setTimeout(r, 2000));
+      await new Promise((r) => setTimeout(r, gapMs));
     }
-    throw new Error('Instagram rasmni tayyorlashga ulgurmadi');
+    throw new Error('Instagram faylni tayyorlashga ulgurmadi');
   }
+
+  /** MP4 manzilidan Reels (lentada ham ko'rinadi). Media ID qaytaradi */
+  async publishReel(videoUrl: string, caption: string) {
+    const ig = await this.igUserId();
+    const container = await this.api('POST', `${ig}/media`, {
+      media_type: 'REELS',
+      video_url: videoUrl,
+      caption,
+      share_to_feed: 'true',
+    });
+    // Video Instagram'da qayta ishlanadi — 10 daqiqagacha kutiladi
+    await this.waitReady(container.id, 60, this.reelPollMs);
+    const published = await this.api('POST', `${ig}/media_publish`, {
+      creation_id: container.id,
+    });
+    return String(published.id);
+  }
+
+  /** Testlar uchun qisqartiriladi */
+  reelPollMs = 10_000;
 
   /** JPEG manzilidan post (caption bilan) yoki story chiqaradi. Media ID qaytaradi. */
   async publishImage(

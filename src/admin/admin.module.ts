@@ -1,4 +1,5 @@
 import { AudioModule } from '../audio/audio.module';
+import { VideoModule } from '../video/video.module';
 import { memoryStorage } from 'multer';
 import { Module } from '@nestjs/common';
 import { AdminService } from './admin.service';
@@ -38,6 +39,7 @@ import { AnalyticsModule } from 'src/analytics/analytics.module';
     SeriesModule,
     SchoolModule,
     AudioModule,
+    VideoModule,
     AnalyticsModule,
   ],
   // SearchConsoleService — DraftsModule'dan (bitta nusxa, umumiy kesh)

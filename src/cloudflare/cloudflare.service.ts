@@ -61,6 +61,20 @@ export class CloudflareService {
     return `${this.publicUrl}/${key}`;
   }
 
+  /** Qisqa video (MP4): Telegram va Instagram shu manzildan yuklab oladi */
+  async uploadVideo(body: Buffer, key: string): Promise<string> {
+    await this.s3.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: body,
+        ContentType: 'video/mp4',
+        CacheControl: 'public, max-age=31536000, immutable',
+      }),
+    );
+    return `${this.publicUrl}/${key}`;
+  }
+
   async uploadJson(content: object, filename: string): Promise<string> {
     const key = `articles/${filename}`;
     await this.s3.send(
