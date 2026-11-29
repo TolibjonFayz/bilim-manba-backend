@@ -297,6 +297,56 @@ export class AudioService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Bitta maqolani ovozlashtiradi va saqlaydi */
+  /**
+   * Qisqa video (TikTok/Reels/Shorts) uchun: maqola + audio ma'lumoti va
+   * ovozda o'qilgan matn — subtitrlar shu matndan, vaqti belgilar soniga
+   * qarab taqsimlanadi (ovoz tezligi deyarli bir xil). Video brauzerda yasaladi.
+   */
+  async videoSource(articleId: number) {
+    const [a] = await this.sequelize.query<{
+      id: number;
+      title: string;
+      slug: string;
+      content: string;
+      coverImage: string | null;
+      category: string | null;
+      seconds: number | null;
+    }>(
+      `SELECT a.id, a.title, a.slug, a.content, a."coverImage", c.name AS category, au.seconds
+         FROM articles a
+         LEFT JOIN categories c ON c.id = a."categoryId"
+         LEFT JOIN article_audio au ON au."articleId" = a.id
+        WHERE a.id = :id`,
+      { replacements: { id: articleId }, type: QueryTypes.SELECT },
+    );
+    if (!a) throw new BadRequestException('Maqola topilmadi');
+    if (!a.seconds)
+      throw new BadRequestException(
+        "Bu maqolaning audiosi hali yo'q — video audio tayyor bo'lgach yasaladi",
+      );
+    return {
+      id: a.id,
+      title: a.title,
+      slug: a.slug,
+      category: a.category,
+      coverImage: a.coverImage,
+      seconds: Number(a.seconds),
+      text: speechText(a.title, await this.fetchContent(a.content)),
+    };
+  }
+
+  /** Audio MP3 baytlari (admin brauzeri R2'dan CORS'siz ololmaydi — server orqali) */
+  async audioBytes(articleId: number): Promise<Buffer> {
+    const [row] = await this.sequelize.query<{ url: string }>(
+      'SELECT url FROM article_audio WHERE "articleId" = :id',
+      { replacements: { id: articleId }, type: QueryTypes.SELECT },
+    );
+    if (!row) throw new BadRequestException("Audio yo'q");
+    const res = await fetch(row.url, { signal: AbortSignal.timeout(30000) });
+    if (!res.ok) throw new BadRequestException(`Audio olinmadi (${res.status})`);
+    return Buffer.from(await res.arrayBuffer());
+  }
+
   async generateFor(articleId: number) {
     const [a] = await this.sequelize.query<{
       id: number;

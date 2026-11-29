@@ -83,9 +83,9 @@ export class TelegramService {
    * Post ostidagi tugma — faqat saytga (testlar, ball, o'xshash maqolalar).
    * Telegram ichida o'qish — postning o'zidagi "⚡ INSTANT VIEW" tugmasi.
    */
-  readButtons(slug: string, medium = 'channel') {
+  readButtons(slug: string, medium = 'channel', title?: string) {
     const site = this.articleUrl(slug, `${medium}_site`);
-    return [
+    const rows: { text: string; url: string }[][] = [
       [
         {
           text: this.rhash
@@ -95,6 +95,18 @@ export class TelegramService {
         },
       ],
     ];
+    // Ulashish: Telegram'ning "kimga yuborish" oynasi ochiladi (do'st/guruh)
+    if (title) rows.push([{ text: "📤 Do'stingizga yuboring", url: this.shareUrl(slug, title) }]);
+    return rows;
+  }
+
+  /** t.me/share — tanlangan chatga maqola havolasi + sarlavha (utm_medium=share) */
+  shareUrl(slug: string, title: string) {
+    const url = this.articleUrl(slug, 'share');
+    const text = `${title}
+
+📚 Bilim Manba — har kuni bitta qiziq maqola: @bilim_manba`;
+    return `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`;
   }
 
   buildCaption(a: TelegramArticle): string {
@@ -185,7 +197,9 @@ export class TelegramService {
       duration: Math.round(a.seconds),
       caption: `🎧 <b>Audio versiya:</b> ${esc(a.title)}\n\nYo'lda, ishda yoki uyda — quloq soling. To'liq matn, rasm va test — saytda.`,
       parse_mode: 'HTML',
-      reply_markup: { inline_keyboard: this.readButtons(a.slug, 'audio') },
+      reply_markup: {
+        inline_keyboard: this.readButtons(a.slug, 'audio', a.title),
+      },
     });
     return true;
   }
@@ -206,7 +220,7 @@ export class TelegramService {
     }
     const caption = this.buildCaption(a);
     const reply_markup = {
-      inline_keyboard: this.readButtons(a.slug),
+      inline_keyboard: this.readButtons(a.slug, 'channel', a.title),
     };
 
     if (this.rhash) {

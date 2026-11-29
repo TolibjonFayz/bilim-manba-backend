@@ -330,6 +330,20 @@ export class AdminController {
     return this.audio.sample(String(body?.voice ?? ''));
   }
 
+  // Qisqa video uchun ma'lumot (matn, muqova, audio davomiyligi)
+  @Get('video/:id')
+  videoSource(@Param('id') id: string) {
+    return this.audio.videoSource(+id);
+  }
+
+  // Video uchun audio fayl (brauzer R2'dan to'g'ridan-to'g'ri ololmaydi)
+  @Get('video/:id/audio')
+  @Header('Content-Type', 'audio/mpeg')
+  @Header('Cache-Control', 'no-store')
+  async videoAudio(@Param('id') id: string) {
+    return new StreamableFile(await this.audio.audioBytes(+id));
+  }
+
   // Navbatni hozir ishga tushirish (pauza va kunlik limitga qaramay, fonda)
   @Post('audio/run')
   audioRun() {
