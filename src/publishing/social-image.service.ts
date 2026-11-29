@@ -154,39 +154,6 @@ export class SocialImageService {
             ? 'linear-gradient(180deg, rgba(10,10,30,0.55) 0%, rgba(10,10,30,0) 22%, rgba(10,10,30,0) 38%, rgba(10,10,30,0.85) 62%, rgba(10,10,30,0.97) 100%)'
             : 'linear-gradient(180deg, rgba(10,10,30,0.5) 0%, rgba(10,10,30,0) 20%, rgba(10,10,30,0.1) 40%, rgba(10,10,30,0.88) 70%, rgba(10,10,30,0.97) 100%)',
         }),
-        // Logo
-        h(
-          'div',
-          {
-            position: 'absolute',
-            top: story ? 90 : 56,
-            left: 64,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 18,
-          },
-          [
-            logo
-              ? h(
-                  'img',
-                  {
-                    width: 72,
-                    height: 72,
-                    borderRadius: 36,
-                    backgroundColor: '#fff',
-                    padding: 6,
-                  },
-                  undefined,
-                  { src: logo, width: 72, height: 72 },
-                )
-              : null,
-            h(
-              'div',
-              { fontSize: 36, fontWeight: 700, display: 'flex' },
-              'Bilim Manba',
-            ),
-          ].filter(Boolean),
-        ),
         // Matn bloki
         h(
           'div',
@@ -200,6 +167,37 @@ export class SocialImageService {
             gap: 26,
           },
           [
+            // Brend: Instagram yozuvlari (tepada profil nomi) ostida qolmasin —
+            // matn bloki bilan birga pastda, chapda
+            h(
+              'div',
+              {
+                display: 'flex',
+                alignItems: 'center',
+                gap: 18,
+              },
+              [
+                logo
+                  ? h(
+                      'img',
+                      {
+                        width: 72,
+                        height: 72,
+                        borderRadius: 36,
+                        backgroundColor: '#fff',
+                        padding: 6,
+                      },
+                      undefined,
+                      { src: logo, width: 72, height: 72 },
+                    )
+                  : null,
+                h(
+                  'div',
+                  { fontSize: 36, fontWeight: 700, display: 'flex' },
+                  'Bilim Manba',
+                ),
+              ].filter(Boolean),
+            ),
             category
               ? h('div', { display: 'flex' }, [
                   h(

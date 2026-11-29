@@ -132,8 +132,9 @@ export async function renderBase(
       h(
         'div',
         {
+          // Instagram Reels sarlavhasi (tepada ~120 px) ostida qolmasin
           position: 'absolute',
-          top: 56,
+          top: 190,
           left: 40,
           display: 'flex',
           alignItems: 'center',
@@ -186,9 +187,9 @@ export async function renderBase(
         'div',
         {
           position: 'absolute',
-          top: 150,
+          top: 275,
           left: 40,
-          right: 40,
+          right: 110,
           display: 'flex',
           fontSize: title.length > 70 ? 36 : 42,
           fontWeight: 700,
@@ -201,12 +202,12 @@ export async function renderBase(
       h(
         'div',
         {
+          // Pastdagi Instagram izohi (~250 px) ustida, chapda
           position: 'absolute',
-          bottom: 80,
-          left: 0,
-          width: W,
+          bottom: 290,
+          left: 40,
+          right: 110,
           display: 'flex',
-          justifyContent: 'center',
           fontSize: 28,
           fontWeight: 500,
           color: 'rgba(255,255,255,0.9)',
@@ -233,10 +234,11 @@ export async function renderSubtitle(text: string): Promise<Buffer> {
     h(
       'div',
       {
+        // O'ngdagi Instagram tugmalari (♥ 💬 ↻) ostida qolmasin
         position: 'absolute',
         left: 40,
-        right: 40,
-        top: 700,
+        right: 110,
+        top: 640,
         display: 'flex',
         justifyContent: 'center',
       },
