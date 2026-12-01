@@ -163,6 +163,23 @@ for (let i = 0; i < 3; i++) {
 row = await rowOf(B.id);
 check("ishchi xatosi 3 marta → navbatdan chiqadi", row.fails === 3 && /ffmpeg/.test(row.error) && (await (await get("/video-worker/next")).json()).job === null, JSON.stringify(row));
 
+// GitHub ishchisini server o'zi chaqiradi (cron kechikadi)
+check("dispatch: GITHUB_DISPATCH_TOKEN yo'q → skipped", (await video.maybeDispatch()) === "skipped");
+Object.defineProperty(video, "dispatchToken", { get: () => "github_pat_test" });
+const gh = [];
+let ghStatus = 204;
+video.fetchOverride = async (url, init) => { gh.push({ url: String(url), init }); return new Response(ghStatus === 204 ? null : JSON.stringify({ message: "Resource not accessible by personal access token" }), { status: ghStatus }); };
+check("dispatch: navbat bo'sh → chaqirilmaydi", (await video.maybeDispatch()) === "skipped" && gh.length === 0);
+const D = await mk("dispatch", 0);
+const now0 = new Date();
+check("dispatch: navbatda maqola → GitHub workflow_dispatch (video.yml, master, token)", (await video.maybeDispatch(now0)) === "sent" && gh.length === 1 && gh[0].url === "https://api.github.com/repos/TolibjonFayz/bilim-manba-backend/actions/workflows/video.yml/dispatches" && JSON.parse(gh[0].init.body).ref === "master" && gh[0].init.headers.Authorization === "Bearer github_pat_test", gh[0]?.url);
+check("dispatch: 20 daqiqa ichida qayta chaqirilmaydi", (await video.maybeDispatch(new Date(now0.getTime() + 10 * 60000))) === "skipped" && gh.length === 1);
+ghStatus = 403;
+check("dispatch: GitHub rad etsa → failed, xato statusda", (await video.maybeDispatch(new Date(now0.getTime() + 21 * 60000))) === "failed" && /403/.test((await video.status()).dispatchError ?? ""), (await video.status()).dispatchError);
+ghStatus = 204;
+check("dispatch: tick ham chaqiradi", (await video.tick(), true) && gh.length >= 2);
+await db.query(`DELETE FROM article_audio WHERE "articleId" = $1`, [D.id]);
+
 // O'chirilgan bo'lsa ishchiga ish berilmaydi
 await mk("yana", 0);
 st = await video.settings({ enabled: false });

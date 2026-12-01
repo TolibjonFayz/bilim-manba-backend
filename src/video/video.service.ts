@@ -27,6 +27,8 @@ const K = {
   telegram: 'video_tg',
   instagram: 'video_ig',
   workerSeen: 'video_worker_seen',
+  dispatchAt: 'video_dispatch_at',
+  dispatchError: 'video_dispatch_error',
 };
 
 export type VideoRow = {
@@ -207,9 +209,63 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
 
   // ---------- joylash ----------
 
-  /** Joylashda xato bo'lgan videolar — qayta urinish (yengil, video yasalmaydi) */
+  /** Testlar uchun: soxta fetch (GitHub API) */
+  fetchOverride?: typeof fetch;
+
+  private get dispatchToken() {
+    return (this.config.get<string>('GITHUB_DISPATCH_TOKEN') ?? '').trim();
+  }
+
+  /**
+   * GitHub'ning jadvalli ishga tushirishi (cron) bepul repolarda soatlab
+   * kechikadi (2026-11-30: "har 30 daqiqa" o'rniga kuniga 2–3 marta). Shuning
+   * uchun navbatda maqola bo'lsa server ishchini o'zi chaqiradi
+   * (workflow_dispatch). Env GITHUB_DISPATCH_TOKEN — Actions: Read and write.
+   * Ko'pi bilan 20 daqiqada bir marta.
+   */
+  async maybeDispatch(now = new Date()): Promise<'sent' | 'skipped' | 'failed'> {
+    if (!this.dispatchToken) return 'skipped';
+    if (!(await this.on(K.enabled))) return 'skipped';
+    if (!(await this.nextArticleId(now))) return 'skipped';
+    const last = await this.get(K.dispatchAt);
+    if (last && now.getTime() - Date.parse(last) < 20 * MIN_MS) return 'skipped';
+    await this.set(K.dispatchAt, now.toISOString());
+    const repo = (this.config.get<string>('GITHUB_DISPATCH_REPO') ?? 'TolibjonFayz/bilim-manba-backend').trim();
+    try {
+      const res = await (this.fetchOverride ?? fetch)(
+        `https://api.github.com/repos/${repo}/actions/workflows/video.yml/dispatches`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.dispatchToken}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'User-Agent': 'bilim-manba-backend',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ref: 'master' }),
+          signal: AbortSignal.timeout(20000),
+        },
+      );
+      if (res.status !== 204) {
+        const j: any = await res.json().catch(() => ({}));
+        throw new Error(`GitHub ${res.status}: ${j?.message ?? ''}`.trim());
+      }
+      await this.set(K.dispatchError, '');
+      this.logger.log('Video ishchisi (GitHub) chaqirildi');
+      return 'sent';
+    } catch (err: any) {
+      const msg = String(err?.message ?? err).slice(0, 200);
+      await this.set(K.dispatchError, msg);
+      this.logger.warn(`GitHub ishchisini chaqirib bo'lmadi: ${msg}`);
+      return 'failed';
+    }
+  }
+
+  /** Har 15 daqiqa: navbat bo'lsa GitHub ishchisini chaqirish + joylanmagan videolar */
   async tick(): Promise<string> {
     if (!(await this.on(K.enabled))) return this.note('skipped', "o'chirilgan");
+    await this.maybeDispatch().catch(() => 'failed');
     const [r] = await this.sequelize.query<{ articleId: number }>(
       `SELECT "articleId" FROM article_video
         WHERE url IS NOT NULL AND error IS NOT NULL AND fails < :max
@@ -316,6 +372,9 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       telegramConfigured: this.telegram.configured,
       instagramConfigured: this.instagram.configured,
       workerConfigured: (this.config.get<string>('VIDEO_WORKER_TOKEN') ?? '').trim().length >= 16,
+      dispatchConfigured: Boolean(this.dispatchToken),
+      dispatchAt: await this.get(K.dispatchAt),
+      dispatchError: (await this.get(K.dispatchError)) || null,
       workerSeenAt: await this.get(K.workerSeen),
       lastTick: this.lastTick,
       pending: (await this.nextArticleId()) !== null,
