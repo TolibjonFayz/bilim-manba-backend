@@ -28,6 +28,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
 import { AnalyticsModule } from './analytics/analytics.module';
+import { ClassQuizModule } from './class-quiz/class-quiz.module';
 
 @Module({
   imports: [
@@ -71,6 +72,7 @@ import { AnalyticsModule } from './analytics/analytics.module';
     CommentsModule,
     NotificationsModule,
     AnalyticsModule,
+    ClassQuizModule,
   ],
   controllers: [],
   // Faqat @RateLimit qo'yilgan manzillarda ishlaydi

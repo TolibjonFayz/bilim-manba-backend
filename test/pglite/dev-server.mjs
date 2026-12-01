@@ -32,6 +32,7 @@ const { LikesModule } = require(BE + "dist/likes/likes.module");
 const { BookmarksModule } = require(BE + "dist/bookmarks/bookmarks.module");
 const { CommentsModule } = require(BE + "dist/comments/comments.module");
 const { HealthModule } = require(BE + "dist/health/health.module");
+const { ClassQuizModule } = require(BE + "dist/class-quiz/class-quiz.module");
 
 // Obunani bekor qilish imzosi process.env dan o'qiladi
 process.env.JWT_SECRET ??= "dev-secret";
@@ -57,6 +58,7 @@ const mod = await Test.createTestingModule({
     SequelizeModule.forRoot({ dialect: "postgres", host: "127.0.0.1", port: 5520, username: "postgres", password: "postgres", database: "postgres", autoLoadModels: true, synchronize: true, logging: false, pool: { max: 1 } }),
     DatabaseModule, HealthModule, AuthModule, UsersModule, CategoriesModule, ArticlesModule, AdminModule,
     AnalyticsModule, SubscribersModule, LikesModule, BookmarksModule, CommentsModule,
+    ClassQuizModule,
   ],
 }).compile();
 const app = mod.createNestApplication({ logger: ["error", "warn"] });

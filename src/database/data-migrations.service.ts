@@ -204,6 +204,34 @@ export class DataMigrationsService implements OnModuleInit {
         "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now()
       )`,
     );
+    // "Sinf bilan test" (ClassQuizService): o'qituvchi maqola testini sinfiga
+    // havola bilan beradi, o'quvchilar ism bilan yechadi, natijalar shu yerda
+    await this.sequelize.query(
+      `CREATE TABLE IF NOT EXISTS class_quizzes (
+        id SERIAL PRIMARY KEY,
+        code VARCHAR(12) NOT NULL UNIQUE,
+        "ownerId" INTEGER NOT NULL,
+        "articleId" INTEGER NOT NULL,
+        name VARCHAR(80) NOT NULL,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+    );
+    await this.sequelize.query(
+      'CREATE INDEX IF NOT EXISTS class_quizzes_owner ON class_quizzes ("ownerId")',
+    );
+    await this.sequelize.query(
+      `CREATE TABLE IF NOT EXISTS class_quiz_results (
+        id SERIAL PRIMARY KEY,
+        "classId" INTEGER NOT NULL,
+        student VARCHAR(60) NOT NULL,
+        device VARCHAR(64) NOT NULL,
+        answers JSONB NOT NULL,
+        correct SMALLINT NOT NULL,
+        total SMALLINT NOT NULL,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE ("classId", device)
+      )`,
+    );
     // Test javoblari serverda tekshiriladi (QuizService.check): kirgan
     // foydalanuvchining har savoldagi BIRINCHI tanlovi — ball shundan hisoblanadi
     await this.sequelize.query(

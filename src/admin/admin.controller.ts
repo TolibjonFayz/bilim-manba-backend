@@ -31,6 +31,7 @@ import { SchoolService } from '../school/school.service';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { PublishingService } from '../publishing/publishing.service';
 import { DigestService } from '../publishing/digest.service';
+import { WeeklyChampionService } from '../publishing/weekly-champion.service';
 import { AudioService } from '../audio/audio.service';
 import { VideoService } from '../video/video.service';
 import { InjectModel } from '@nestjs/sequelize';
@@ -57,6 +58,7 @@ export class AdminController {
     private analytics: AnalyticsService,
     private publishing: PublishingService,
     private digest: DigestService,
+    private champion: WeeklyChampionService,
     private audio: AudioService,
     private video: VideoService,
     @InjectModel(Article) private articleModel: typeof Article,
@@ -264,6 +266,26 @@ export class AdminController {
   async channelQuizSend() {
     try {
       return await this.channelQuiz.sendNow();
+    } catch (err: any) {
+      throw new BadRequestException(err?.message ?? 'Yuborilmadi');
+    }
+  }
+
+  // "Haftaning bilimdoni": holat, yoqish/o'chirish, shaxsiy chatga sinov
+  @Get('champion')
+  championStatus() {
+    return this.champion.status();
+  }
+
+  @Put('champion')
+  championUpdate(@Body() body: { enabled?: boolean }) {
+    return this.champion.update(body ?? {});
+  }
+
+  @Post('champion/preview')
+  async championPreview() {
+    try {
+      return await this.champion.previewToAdmin();
     } catch (err: any) {
       throw new BadRequestException(err?.message ?? 'Yuborilmadi');
     }

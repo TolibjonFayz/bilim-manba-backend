@@ -186,6 +186,44 @@ export class QuizPointsService {
     };
   }
 
+  /**
+   * Berilgan oraliqdagi g'oliblar (from ≤ vaqt < to) — "Haftaning bilimdoni"
+   * e'loni uchun. Reytingdagi qoidalar bilan bir xil (adminsiz, 0 ball yo'q).
+   */
+  async topBetween(from: Date, to: Date, limit = 3) {
+    const n = Math.max(1, Math.min(50, Math.floor(limit)));
+    const range = 'WHERE "createdAt" >= :from AND "createdAt" < :to';
+    const [rows, [count]] = await Promise.all([
+      this.q<Row>(
+        `SELECT pid, MAX(name) AS name, bool_or(guest) AS guest, SUM(points) AS points,
+                COUNT(*) AS quizzes, SUM(correct) AS correct, SUM(total) AS total
+         FROM (${SCORES}) s ${range}
+         GROUP BY pid
+         HAVING SUM(points) > 0
+         ORDER BY SUM(points) DESC, MAX("createdAt") ASC
+         LIMIT ${n}`,
+        { from, to },
+      ),
+      this.q<{ n: string }>(
+        `SELECT COUNT(*) AS n FROM (
+           SELECT pid FROM (${SCORES}) s ${range}
+           GROUP BY pid HAVING SUM(points) > 0
+         ) t`,
+        { from, to },
+      ),
+    ]);
+    return {
+      participants: Number(count?.n ?? 0),
+      top: rows.map((r, i) => ({
+        rank: i + 1,
+        name: r.guest ? r.name : publicName(r.name),
+        guest: Boolean(r.guest),
+        points: Number(r.points),
+        quizzes: Number(r.quizzes),
+      })),
+    };
+  }
+
   /** Bitta o'yinchi: ball, testlar soni, aniqlik va o'rni (davr bo'yicha) */
   async statsFor(player: Player, period: Period = 'all') {
     const pid = pidOf(player);

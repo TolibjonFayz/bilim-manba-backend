@@ -36,10 +36,16 @@ export class TelegramService {
     return this.config.get<string>('TELEGRAM_CHANNEL_ID') ?? '';
   }
 
-  private get siteUrl() {
+  get siteUrl() {
     return (
       this.config.get<string>('SITE_URL') ?? 'https://bilimmanba.uz'
     ).replace(/\/$/, '');
+  }
+
+  /** Saytdagi istalgan sahifa (utm bilan): siteLink('/reyting', 'champion') */
+  siteLink(path: string, medium: string) {
+    const sep = path.includes('?') ? '&' : '?';
+    return `${this.siteUrl}${path}${sep}utm_source=telegram&utm_medium=${medium}`;
   }
 
   /** Kanal (@username yoki -100…) — sendPoll kabi boshqa usullar uchun */
