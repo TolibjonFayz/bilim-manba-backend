@@ -169,6 +169,7 @@ check("sport kickoff: O'zbekiston terma jamoasi birinchi, takrorlanmaydi", sp.qu
 check("sport: bo'lim yo'q — o'tkazib yuboriladi", sp.hasCategory === false && (await drafts.runSportIfDue(T("2026-12-11", 9))) === "skipped");
 const sportCat = await admin.createCategory({ name: "Sport", slug: "Sport" });
 const before0 = calls.length; alerts.length = 0; fail = null;
+check("sport: 19:30 da — kech, ertaga (yarim tunda chiqmasin)", (await drafts.runSportIfDue(T("2026-12-12", 19, 30))) === "skipped" && calls.length === before0);
 check("sport: 05:00 da — hali erta", (await drafts.runSportIfDue(T("2026-12-12", 5))) === "skipped" && calls.length === before0);
 let sr = await drafts.runSportIfDue(T("2026-12-12", 9));
 const sArt = (await db.query(`SELECT "scheduledAt", "categoryId", status FROM articles ORDER BY id DESC LIMIT 1`)).rows[0];

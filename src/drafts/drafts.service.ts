@@ -793,6 +793,8 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
     const startedAt = Date.now();
     const local = new Date(now.getTime() + TASHKENT_OFFSET_MS);
     if (!force && local.getUTCHours() < DAILY_HOUR) return 'skipped';
+    // Kechikdi (server qayta ishga tushdi va h.k.) — yarim tunda chiqmasin, ertaga
+    if (!force && local.getUTCHours() >= SPORT_PUBLISH_HOUR - 1) return 'skipped';
     const today = tashkentDay(now);
 
     this.sportRunning = true;
