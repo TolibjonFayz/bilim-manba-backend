@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { randomInt } from 'crypto';
 import { InjectConnection } from '@nestjs/sequelize';
 import { QueryTypes } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
@@ -58,6 +59,18 @@ const pidOf = (p: Player) =>
  * Hamma o'yinchilarning ballari bitta jadvaldek: foydalanuvchilar (adminsiz)
  * va hali akkauntga ko'chirilmagan mehmonlar. :start — davr boshi (yoki null).
  */
+/** Taklif: kod alifbosi (adashtiradigan belgilarsiz), uzunligi, ball, kunlik chegara */
+const REF_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const REF_LEN = 7;
+const REF_POINTS = 20;
+const REF_DAILY_MAX = 5;
+
+/** O'yinchining o'z testlari (adminlar va ko'chirilgan mehmonlar ham) — taklif tekshiruvi uchun */
+const SCORES_ALL = `
+  SELECT 'u' || "userId" AS pid, total FROM quiz_scores
+  UNION ALL
+  SELECT 'g' || lower("guestId"), total FROM quiz_guest_scores`;
+
 const SCORES = `
   SELECT 'u' || s."userId" AS pid, u."fullName" AS name, false AS guest,
          s.points, s.correct, s.total, s."createdAt"
@@ -151,7 +164,7 @@ export class QuizPointsService {
     const [rows, [count]] = await Promise.all([
       this.q<Row>(
         `SELECT pid, MAX(name) AS name, bool_or(guest) AS guest, SUM(points) AS points,
-                COUNT(*) AS quizzes, SUM(correct) AS correct, SUM(total) AS total
+                COUNT(*) FILTER (WHERE total > 0) AS quizzes, SUM(correct) AS correct, SUM(total) AS total
          FROM (${SCORES}) s ${this.where(start)}
          GROUP BY pid
          HAVING SUM(points) > 0
@@ -196,7 +209,7 @@ export class QuizPointsService {
     const [rows, [count]] = await Promise.all([
       this.q<Row>(
         `SELECT pid, MAX(name) AS name, bool_or(guest) AS guest, SUM(points) AS points,
-                COUNT(*) AS quizzes, SUM(correct) AS correct, SUM(total) AS total
+                COUNT(*) FILTER (WHERE total > 0) AS quizzes, SUM(correct) AS correct, SUM(total) AS total
          FROM (${SCORES}) s ${range}
          GROUP BY pid
          HAVING SUM(points) > 0
@@ -230,7 +243,7 @@ export class QuizPointsService {
     const start = periodStart(period);
     const [mine] = pid
       ? await this.q<Omit<Row, 'pid' | 'name' | 'guest'>>(
-          `SELECT COALESCE(SUM(points), 0) AS points, COUNT(*) AS quizzes,
+          `SELECT COALESCE(SUM(points), 0) AS points, COUNT(*) FILTER (WHERE total > 0) AS quizzes,
                   COALESCE(SUM(correct), 0) AS correct, COALESCE(SUM(total), 0) AS total
            FROM (${SCORES}) s WHERE pid = :pid ${start ? 'AND "createdAt" >= :start' : ''}`,
           { pid, start },
@@ -261,6 +274,126 @@ export class QuizPointsService {
       rank,
       ...(name ? { name, guest: true } : {}),
     };
+  }
+
+  // ---------- Taklif havolasi: do'st birinchi testini yechsa — +20 ball ----------
+
+  /** O'yinchining taklif kodi (yo'q bo'lsa yaratiladi). Mehmon ID oshkor bo'lmaydi */
+  async refCode(player: Player): Promise<string | null> {
+    const pid = pidOf(player);
+    if (!pid) return null;
+    const [have] = await this.q<{ code: string }>(
+      'SELECT code FROM referral_codes WHERE pid = :pid',
+      { pid },
+    );
+    if (have) return have.code;
+    if (player.guestId) await this.ensureGuest(player.guestId);
+    for (let i = 0; i < 5; i++) {
+      const code = Array.from(
+        { length: REF_LEN },
+        () => REF_ALPHABET[randomInt(REF_ALPHABET.length)],
+      ).join('');
+      const rows = await this.q<{ code: string }>(
+        `INSERT INTO referral_codes (code, pid) VALUES (:code, :pid)
+         ON CONFLICT DO NOTHING RETURNING code`,
+        { code, pid },
+      );
+      if (rows.length) return rows[0].code;
+      const [again] = await this.q<{ code: string }>(
+        'SELECT code FROM referral_codes WHERE pid = :pid',
+        { pid },
+      );
+      if (again) return again.code;
+    }
+    return null;
+  }
+
+  /** Taklif kodi, taklif qilinganlar soni va olingan ball */
+  async refStats(player: Player) {
+    const code = await this.refCode(player);
+    const pids = await this.ownPids(player);
+    const [r] = pids.length
+      ? await this.q<{ n: string }>(
+          'SELECT COUNT(*) AS n FROM referrals WHERE "referrerPid" IN (:pids)',
+          { pids },
+        )
+      : [];
+    const invited = Number(r?.n ?? 0);
+    return { code, invited, points: invited * REF_POINTS, bonus: REF_POINTS };
+  }
+
+  /** O'yinchining hamma pid'lari: akkaunt va unga ko'chirilgan mehmon ID'lari */
+  private async ownPids(player: Player): Promise<string[]> {
+    const pid = pidOf(player);
+    if (!pid) return [];
+    if (!player.userId) return [pid];
+    const guests = await this.q<{ guestId: string }>(
+      'SELECT "guestId" FROM quiz_guests WHERE "userId" = :id',
+      { id: player.userId },
+    );
+    return [pid, ...guests.map((g) => `g${g.guestId.toLowerCase()}`)];
+  }
+
+  /**
+   * Yangi o'yinchi (shu uning BIRINCHI testi) taklif havolasi bilan kelgan
+   * bo'lsa — taklif qilganga +20 ball (alohida qator: articleId = -referralId,
+   * testlar soniga qo'shilmaydi). O'zini taklif qilib bo'lmaydi; bitta
+   * odamga kuniga ko'pi bilan 5 ta taklif bali.
+   */
+  async creditReferral(code: unknown, referee: Player): Promise<boolean> {
+    const c = String(code ?? '').trim().toUpperCase();
+    if (!new RegExp(`^[${REF_ALPHABET}]{${REF_LEN}}$`).test(c)) return false;
+    const refereePid = pidOf(referee);
+    if (!refereePid) return false;
+    const [owner] = await this.q<{ pid: string }>(
+      'SELECT pid FROM referral_codes WHERE code = :c',
+      { c },
+    );
+    if (!owner) return false;
+    // Mehmon taklif qilgan, keyin akkaunt ochgan bo'lsa — ball akkauntga
+    let referrer = owner.pid;
+    if (referrer.startsWith('g')) {
+      const [g] = await this.q<{ userId: number | null }>(
+        'SELECT "userId" FROM quiz_guests WHERE "guestId" = :id',
+        { id: referrer.slice(1) },
+      );
+      if (g?.userId) referrer = `u${g.userId}`;
+    }
+    const mine = await this.ownPids(referee);
+    if (mine.includes(referrer) || mine.includes(owner.pid)) return false;
+    // Faqat birinchi testi bo'lsa (avvaldan o'ynab yurgan odam "taklif" emas)
+    const [cnt] = await this.q<{ n: string }>(
+      `SELECT COUNT(*) AS n FROM (${SCORES_ALL}) s WHERE pid IN (:mine) AND total > 0`,
+      { mine },
+    );
+    if (Number(cnt?.n ?? 0) !== 1) return false;
+    const [today] = await this.q<{ n: string }>(
+      `SELECT COUNT(*) AS n FROM referrals
+        WHERE "referrerPid" = :referrer AND "createdAt" > now() - interval '1 day'`,
+      { referrer },
+    );
+    if (Number(today?.n ?? 0) >= REF_DAILY_MAX) return false;
+    const ins = await this.q<{ id: number }>(
+      `INSERT INTO referrals ("refereePid", "referrerPid") VALUES (:refereePid, :referrer)
+       ON CONFLICT ("refereePid") DO NOTHING RETURNING id`,
+      { refereePid, referrer },
+    );
+    if (!ins.length) return false;
+    const bonusId = -Number(ins[0].id);
+    if (referrer.startsWith('u')) {
+      await this.q(
+        `INSERT INTO quiz_scores ("userId", "articleId", correct, total, points, "createdAt")
+         VALUES (:id, :a, 0, 0, :p, now()) ON CONFLICT DO NOTHING`,
+        { id: Number(referrer.slice(1)), a: bonusId, p: REF_POINTS },
+      );
+    } else {
+      await this.q(
+        `INSERT INTO quiz_guest_scores ("guestId", "articleId", correct, total, points, "createdAt")
+         VALUES (:id, :a, 0, 0, :p, now()) ON CONFLICT DO NOTHING`,
+        { id: referrer.slice(1), a: bonusId, p: REF_POINTS },
+      );
+    }
+    return true;
   }
 
   /** Foydalanuvchi uchun (eski chaqiruvlar) */

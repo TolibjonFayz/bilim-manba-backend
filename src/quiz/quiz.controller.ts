@@ -78,6 +78,18 @@ export class QuizController {
     );
   }
 
+  // Taklif havolasi: kod va natija (kirgan foydalanuvchi yoki mehmon ID)
+  @ApiOperation({ summary: 'Mening taklif kodim va taklif qilganlarim' })
+  @RateLimit(30, 60)
+  @UseGuards(OptionalJwtGuard)
+  @Get('ref')
+  async ref(@Query('guest') guest: string, @Request() req: any) {
+    const userId = req.user?.userId;
+    const player = userId ? { userId } : { guestId: guestOf(guest) };
+    if (!player.userId && !player.guestId) return { code: null, invited: 0, points: 0 };
+    return this.points.refStats(player);
+  }
+
   @ApiOperation({ summary: 'Mening ballarim (profil): umumiy, hafta, oy' })
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)

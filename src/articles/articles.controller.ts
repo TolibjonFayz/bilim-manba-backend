@@ -102,7 +102,8 @@ export class ArticlesController {
   @Post('quiz-result/:slug')
   quizResult(
     @Param('slug') slug: string,
-    @Body() body: { correct?: number; answers?: number[]; guest?: string },
+    @Body()
+    body: { correct?: number; answers?: number[]; guest?: string; ref?: string },
     @Request() req: any,
   ) {
     return this.articlesService.quizResult(
@@ -111,6 +112,7 @@ export class ArticlesController {
       body?.answers,
       req.user?.userId,
       isGuestId(body?.guest) ? body.guest : undefined,
+      typeof body?.ref === 'string' ? body.ref.slice(0, 12) : undefined,
     );
   }
 

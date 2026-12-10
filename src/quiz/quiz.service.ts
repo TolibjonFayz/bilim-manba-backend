@@ -358,6 +358,7 @@ Javob faqat JSON: {"questions": [{"q": "...", "options": ["...", "...", "...", "
     correct: number,
     answers?: unknown,
     player: Player = {},
+    ref?: unknown,
   ) {
     const articleId = await this.publishedId(slug);
     const questions = await this.forArticle(articleId);
@@ -392,6 +393,9 @@ Javob faqat JSON: {"questions": [{"q": "...", "options": ["...", "...", "...", "
       got,
       questions.length,
     );
+    // Taklif havolasi bilan kelgan yangi o'yinchi — taklif qilganga +20 ball
+    if (awarded && ref)
+      await this.points.creditReferral(ref, player).catch(() => false);
     const week = await this.points.statsFor(player, 'week');
     return {
       ok: true,

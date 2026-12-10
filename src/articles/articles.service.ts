@@ -79,8 +79,15 @@ export class ArticlesService {
     answers?: unknown,
     userId?: number,
     guestId?: string,
+    ref?: string,
   ) {
-    return this.quiz.recordResult(slug, correct, answers, { userId, guestId });
+    return this.quiz.recordResult(
+      slug,
+      correct,
+      answers,
+      { userId, guestId },
+      ref,
+    );
   }
 
   // Maqola slug bo'yicha qidirish

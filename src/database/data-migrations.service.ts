@@ -190,6 +190,25 @@ export class DataMigrationsService implements OnModuleInit {
     await this.sequelize.query(
       'ALTER TABLE article_audio ADD COLUMN IF NOT EXISTS "tgPostedAt" TIMESTAMPTZ',
     );
+    // Taklif havolasi (QuizPointsService): kodlar va kim kimni olib kelgani
+    await this.sequelize.query(
+      `CREATE TABLE IF NOT EXISTS referral_codes (
+        code VARCHAR(12) PRIMARY KEY,
+        pid VARCHAR(60) NOT NULL UNIQUE,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+    );
+    await this.sequelize.query(
+      `CREATE TABLE IF NOT EXISTS referrals (
+        id SERIAL UNIQUE,
+        "refereePid" VARCHAR(60) PRIMARY KEY,
+        "referrerPid" VARCHAR(60) NOT NULL,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+    );
+    await this.sequelize.query(
+      'CREATE INDEX IF NOT EXISTS referrals_referrer_idx ON referrals ("referrerPid")',
+    );
     // Avtomatik qisqa video (VideoService): Telegram va Instagram Reels
     await this.sequelize.query(
       `CREATE TABLE IF NOT EXISTS article_video (

@@ -167,6 +167,44 @@ check("noto'g'ri ID bilan birlashtirish — 0", m3.merged === 0);
 const picksMoved = (await db.query(`SELECT COUNT(*)::int n FROM quiz_picks WHERE "userId" = $1 AND "articleId" = $2`, [ali, C.id])).rows[0].n;
 check("tanlovlar ham ko'chdi, mehmon jadvallari tozalandi", picksMoved === 3 && (await db.query(`SELECT COUNT(*)::int n FROM quiz_guest_scores WHERE "guestId" = $1`, [G1])).rows[0].n === 0);
 
+// ---------- Taklif havolasi: do'st birinchi testini yechsa — +20 ball ----------
+const G3 = "11111111-2222-4333-8444-555555555555", G4 = "21111111-2222-4333-8444-555555555555", G5 = "31111111-2222-4333-8444-555555555555";
+const rsend = async (slug, answers, { userId, guest, ref }) => {
+  for (let i = 0; i < answers.length; i++) await pick(slug, i, answers[i], userId, guest);
+  return articlesCtrl.quizResult(slug, { correct: 3, answers, guest, ref }, ctx(userId));
+};
+const valiRef = await quizCtrl.ref(undefined, ctx(vali));
+check("taklif: kod 7 belgili, bir xil qaytadi, hali hech kim yo'q", /^[A-Z2-9]{7}$/.test(valiRef.code) && (await quizCtrl.ref(undefined, ctx(vali))).code === valiRef.code && valiRef.invited === 0 && valiRef.bonus === 20, JSON.stringify(valiRef));
+check("taklif: mehmon ham kod oladi; ID ham, kod ham yo'q bo'lsa — null", /^[A-Z2-9]{7}$/.test((await quizCtrl.ref(G4, ctx())).code) && (await quizCtrl.ref("xyz", ctx())).code === null);
+const valiWeekBefore = (await quizCtrl.me(ctx(vali))).week;
+const rr1 = await rsend("b", [0, 2, 3], { guest: G3, ref: valiRef.code.toLowerCase() });
+const valiWeek = (await quizCtrl.me(ctx(vali))).week;
+check("taklif: yangi mehmon birinchi testi → Vali +20 ball", rr1.awarded && valiWeek.points === valiWeekBefore.points + 20, `${valiWeekBefore.points} → ${valiWeek.points}`);
+check("taklif: bonus testlar soniga qo'shilmaydi", valiWeek.quizzes === valiWeekBefore.quizzes, `${valiWeekBefore.quizzes} → ${valiWeek.quizzes}`);
+check("taklif: Vali statistikasi 1 kishi / 20 ball", (await quizCtrl.ref(undefined, ctx(vali))).invited === 1 && (await quizCtrl.ref(undefined, ctx(vali))).points === 20);
+await rsend("c", [0, 2, 3], { guest: G3, ref: valiRef.code });
+check("taklif: o'sha odamning ikkinchi testi — qayta ball yo'q", (await quizCtrl.me(ctx(vali))).week.points === valiWeek.points);
+await rsend("c", [0, 2, 3], { userId: ali, ref: valiRef.code });
+check("taklif: avval test yechgan odam (Ali) taklif hisoblanmaydi", (await quizCtrl.ref(undefined, ctx(vali))).invited === 1);
+await rsend("a", [0, 2, 3], { userId: vali, ref: valiRef.code });
+check("taklif: o'zini taklif qilib bo'lmaydi", (await quizCtrl.ref(undefined, ctx(vali))).invited === 1);
+await rsend("a", [0, 2, 3], { guest: G5, ref: "ZZZZZZZ" });
+check("taklif: noma'lum kod — hech narsa", (await db.query(`SELECT COUNT(*)::int n FROM referrals`)).rows[0].n === 1);
+// Mehmon taklif qiladi, keyin akkaunt ochadi — ball ham, keyingi takliflar ham akkauntga
+const g4ref = (await quizCtrl.ref(G4, ctx())).code;
+await gsend("a", [0, 2, 3], G4);
+const G6 = "41111111-2222-4333-8444-555555555555";
+await rsend("a", [0, 2, 3], { guest: G6, ref: g4ref });
+check("taklif: mehmon taklif qilganda bonus mehmon ballariga (40+20)", (await quizCtrl.leaderboard("week", G4, {})).me.points === 60, JSON.stringify((await quizCtrl.leaderboard("week", G4, {})).me));
+await quizCtrl.merge({ guest: G4 }, ctx(guli));
+const G7 = "51111111-2222-4333-8444-555555555555";
+const guliBefore = (await quizCtrl.me(ctx(guli))).all.points;
+await rsend("b", [0, 2, 3], { guest: G7, ref: g4ref });
+check("taklif: mehmon akkaunt ochgach bonus ko'chdi va yangi taklif ham akkauntga", guliBefore === 60 && (await quizCtrl.me(ctx(guli))).all.points === 80 && (await quizCtrl.ref(undefined, ctx(guli))).invited === 2, `${guliBefore} → ${(await quizCtrl.me(ctx(guli))).all.points}`);
+// Kuniga ko'pi bilan 5 ta
+for (let i = 0; i < 6; i++) await rsend("a", [0, 2, 3], { guest: `61111111-2222-4333-8444-55555555555${i}`, ref: valiRef.code });
+check("taklif: bitta odamga kuniga ko'pi bilan 5 ta bonus", (await quizCtrl.ref(undefined, ctx(vali))).invited === 5);
+
 await app.close(); await server.stop(); await db.close();
 console.log(fails ? `\n${fails} ta test YIQILDI` : "\nHAMMASI O'TDI");
 process.exit(fails ? 1 : 0);
