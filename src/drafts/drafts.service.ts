@@ -81,6 +81,16 @@ export const KINO_START_TOPICS = [
  * o'qilgan). Navbat bo'sh bo'lsa — AI Sport bo'limidan o'zi mavzu tanlaydi.
  */
 const SPORT_PUBLISH_HOUR = 20;
+/** Sport kunlari (ISO: 1 = dushanba … 7 = yakshanba) — shu kunlari kunlik maqola o'rnida sport */
+const SPORT_DEFAULT_DAYS = [2, 4, 6];
+/**
+ * Kunlik maqola avtomatik chop etiladi (2026-12-10, admin so'rovi: "esimdan
+ * chiqib qoladi"): Toshkent vaqti bilan shu oraliqda tasodifiy vaqtda.
+ * Kech yozilsa (server qayta ishga tushdi) — ertaga.
+ */
+const AUTO_FROM_HOUR = 9;
+const AUTO_TO_HOUR = 23;
+const DAILY_LATEST_HOUR = 22;
 export const SPORT_START_TOPICS = [
   'https://en.wikipedia.org/wiki/Uzbekistan_national_football_team',
   'https://en.wikipedia.org/wiki/2026_FIFA_World_Cup',
@@ -602,6 +612,8 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
         return 'skipped';
       if (!force && (await this.getSetting('kino_last_run')) === today)
         return 'skipped';
+      // Kuniga bitta maqola: sport kuni kino yozilmaydi (navbat ertaga davom etadi)
+      if (!force && (await this.todaysSlot(now)) !== 'kino') return 'skipped';
       const kino = await this.kinoCategory();
       if (!kino) return 'skipped';
       const topic = (await this.getKinoQueue())[0];
@@ -673,7 +685,60 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
     }
   }
 
-  // ---------- Sport: har kuni bittadan (navbat yoki AI tanlagan mavzu) ----------
+  // ---------- Kuniga bitta maqola: qaysi turdagi ----------
+
+  /** Bugun (Toshkent) hafta kuni: 1 = dushanba … 7 = yakshanba */
+  static isoWeekday(now = new Date()) {
+    const d = new Date(now.getTime() + TASHKENT_OFFSET_MS).getUTCDay();
+    return d === 0 ? 7 : d;
+  }
+
+  /** Bugungi kunlik maqola chiqadigan vaqt: [max(09:00, hozir+30 daq), 23:00] ichida tasodifiy */
+  static randomPublishAt(now = new Date(), rnd = Math.random): Date {
+    const local = new Date(now.getTime() + TASHKENT_OFFSET_MS);
+    const day = (h: number) => {
+      const d = new Date(local);
+      d.setUTCHours(h, 0, 0, 0);
+      return d.getTime() - TASHKENT_OFFSET_MS;
+    };
+    const from = Math.max(day(AUTO_FROM_HOUR), now.getTime() + 30 * 60 * 1000);
+    const to = day(AUTO_TO_HOUR);
+    if (from >= to) return new Date(from);
+    const t = from + Math.floor(rnd() * (to - from));
+    return new Date(Math.floor(t / 60000) * 60000);
+  }
+
+  private async sportDays(): Promise<number[]> {
+    try {
+      const v = JSON.parse((await this.getSetting('sport_days')) ?? 'null');
+      if (Array.isArray(v)) return v.map(Number).filter((d) => d >= 1 && d <= 7);
+    } catch {
+      /* standart */
+    }
+    return SPORT_DEFAULT_DAYS;
+  }
+
+  /**
+   * Bugun qaysi maqola chiqadi (kuniga bitta): sport kuni — sport; kino
+   * navbatida film bo'lsa — kino; aks holda — odatdagi kunlik maqola.
+   */
+  async todaysSlot(now = new Date()): Promise<'sport' | 'kino' | 'daily'> {
+    if (
+      (await this.getSetting('sport_daily')) !== 'off' &&
+      (await this.sportDays()).includes(DraftsService.isoWeekday(now)) &&
+      (await this.sportCategory())
+    )
+      return 'sport';
+    if (
+      (await this.getSetting('kino_daily')) !== 'off' &&
+      (await this.getKinoQueue()).length &&
+      (await this.kinoCategory())
+    )
+      return 'kino';
+    return 'daily';
+  }
+
+  // ---------- Sport: haftada bir necha kun (navbat yoki AI tanlagan mavzu) ----------
 
   private sportRunning = false;
 
@@ -744,6 +809,7 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
     return {
       daily: daily !== 'off',
       queue,
+      days: await this.sportDays(),
       publishHour: SPORT_PUBLISH_HOUR,
       lastRun,
       lastError: lastError || null,
@@ -753,9 +819,19 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
     };
   }
 
-  async updateSportSettings(dto: { daily?: boolean; queue?: unknown }) {
+  async updateSportSettings(dto: {
+    daily?: boolean;
+    queue?: unknown;
+    days?: unknown;
+  }) {
     if (typeof dto?.daily === 'boolean') {
       await this.setSetting('sport_daily', dto.daily ? 'on' : 'off');
+    }
+    if (Array.isArray(dto?.days)) {
+      const days = [...new Set(dto.days.map(Number))]
+        .filter((d) => Number.isInteger(d) && d >= 1 && d <= 7)
+        .sort();
+      await this.setSetting('sport_days', JSON.stringify(days));
     }
     if (Array.isArray(dto?.queue)) {
       const queue = dto.queue
@@ -803,6 +879,7 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
         return 'skipped';
       if (!force && (await this.getSetting('sport_last_run')) === today)
         return 'skipped';
+      if (!force && (await this.todaysSlot(now)) !== 'sport') return 'skipped';
       const sport = await this.sportCategory();
       if (!sport) return 'skipped';
       const topic = (await this.getSportQueue())[0];
@@ -1066,6 +1143,9 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
       pending,
       autoSeries: autoSeries !== 'off',
       autoSeriesEveryDays: AUTO_SERIES_EVERY_DAYS,
+      autoPublish: (await this.getSetting('ai_autopublish')) !== 'off',
+      autoFromHour: AUTO_FROM_HOUR,
+      autoToHour: AUTO_TO_HOUR,
     };
   }
 
@@ -1073,9 +1153,13 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
     daily?: boolean;
     topics?: unknown;
     autoSeries?: boolean;
+    autoPublish?: boolean;
   }) {
     if (typeof dto?.daily === 'boolean') {
       await this.setSetting('ai_daily', dto.daily ? 'on' : 'off');
+    }
+    if (typeof dto?.autoPublish === 'boolean') {
+      await this.setSetting('ai_autopublish', dto.autoPublish ? 'on' : 'off');
     }
     if (typeof dto?.autoSeries === 'boolean') {
       await this.setSetting('ai_auto_series', dto.autoSeries ? 'on' : 'off');
@@ -2306,14 +2390,20 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
     const local = new Date(now.getTime() + TASHKENT_OFFSET_MS);
     if (local.getUTCHours() < DAILY_HOUR) return 'skipped';
     const today = tashkentDay(now);
+    const startedAt = Date.now();
 
     this.dailyRunning = true;
     try {
       if ((await this.getSetting('ai_daily')) === 'off') return 'skipped';
       if ((await this.getSetting('ai_last_run')) === today) return 'skipped';
+      const autoPublish = (await this.getSetting('ai_autopublish')) !== 'off';
+      // Kuniga bitta maqola: sport kuni — sport, kino navbati bor — kino
+      if ((await this.todaysSlot(now)) !== 'daily') return 'skipped';
+      // Kech (masalan, server kechqurun qayta ishga tushdi) — ertaga
+      if (autoPublish && local.getUTCHours() >= DAILY_LATEST_HOUR) return 'skipped';
       // Bugungi urinish belgilanadi — xato bo'lsa ham kuniga bir marta
       await this.setSetting('ai_last_run', today);
-      if ((await this.pendingCount()) >= MAX_PENDING) {
+      if (!autoPublish && (await this.pendingCount()) >= MAX_PENDING) {
         const msg = `Ko'rib chiqilmagan ${MAX_PENDING} ta AI qoralama bor — yangisi yozilmadi`;
         await this.setSetting('ai_last_error', msg);
         await this.alerts.draftSkipped(
@@ -2365,11 +2455,28 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
             throw err;
           article = await this.generate({});
         }
-        await this.alerts.draftReady(
-          article,
-          true,
-          await this.factCheck.count(article.id),
-        );
+        if (autoPublish) {
+          // O'zi chiqadi: bugun 09:00–23:00 oralig'ida tasodifiy vaqtda
+          const at = DraftsService.randomPublishAt(
+            new Date(now.getTime() + (Date.now() - startedAt)),
+          );
+          await article.update({ scheduledAt: at } as any);
+          await this.publishing.refreshSchedule();
+          const hhmm = new Date(at.getTime() + TASHKENT_OFFSET_MS)
+            .toISOString()
+            .slice(11, 16);
+          const facts = await this.factCheck.count(article.id);
+          await this.alerts.send(
+            `📰 <b>Bugungi maqola tayyor</b>\n\n${escapeHtml(article.title)}\n\nBugun soat <b>${hhmm}</b> da saytga, Telegram va Instagram'ga o'zi chiqadi.${facts ? `\n\n🔍 Fakt-tekshiruv: <b>${facts} ta shubhali joy</b> — chiqishidan oldin ko'rib qo'ying.` : ''}\nO'zgartirish yoki bekor qilish uchun ko'rish sahifasini oching.`,
+            { text: "👀 Ko'rib chiqish", path: `/admin/articles/${article.id}/preview` },
+          );
+        } else {
+          await this.alerts.draftReady(
+            article,
+            true,
+            await this.factCheck.count(article.id),
+          );
+        }
         if (topic) await this.removeTopic(topic);
         await this.setSetting('ai_last_error', '');
         return 'done';

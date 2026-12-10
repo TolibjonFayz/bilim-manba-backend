@@ -120,6 +120,9 @@ if (!REAL) {
 // Avtomatik seriyalar alohida (series.mjs) tekshiriladi — bu yerda kunlik ishga aralashmasin
 await drafts.updateSettings({ autoSeries: false });
 await admin.createCategory({ name: "Sport", slug: "Sport" });
+// Bu to'plam qo'lda tasdiqlanadigan oqimni sinaydi (avtomatik chop etish va sport kunlari — kino.mjs da)
+await drafts.updateSettings({ autoPublish: false });
+await drafts.updateSportSettings({ daily: false });
 const fan = await admin.createCategory({ name: "Fan", slug: "Fan haqida" });
 const [u] = await db.query(`INSERT INTO users ("fullName", email, password, role, "createdAt", "updatedAt") VALUES ('Admin','a@b.c','x','admin',now(),now()) RETURNING id`).then((r) => r.rows);
 // Uslub namunasi uchun: eng ko'p o'qilgan (AI yozmagan) maqola; source NULL ham bo'lishi mumkin
@@ -306,6 +309,8 @@ if (!REAL) {
   await db.query(`UPDATE articles SET status='published' WHERE source = $1`, [AI_SOURCE]);
   await drafts.updateSettings({ daily: true, topics: [] });
   await db.query(`DELETE FROM app_settings WHERE key='ai_next_source'`);
+  // Kino navbatida film bo'lsa o'sha kunning yagona maqolasi kino bo'ladi — bu yerda kerak emas
+  await drafts.updateKinoSettings({ queue: [], daily: false });
   const dc0 = demandCalls;
   const d1 = await drafts.runDailyIfDue(new Date("2026-11-01T03:00:00Z"));
   check("kunlik 1-kun: qidiruv sinaldi, yangi so'rov yo'q → bo'limlar navbatidan yozildi", d1 === "done" && demandCalls === dc0 + 1, `${d1} ${(await drafts.getSettings()).lastError}`);

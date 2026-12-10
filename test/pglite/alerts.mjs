@@ -100,6 +100,8 @@ check("qoralama xatosi: mavzu va xato matni", /yozilmadi/.test(tg.at(-1).body.te
 const cat = await admin.createCategory({ name: "Fan", slug: "Fan" });
 for (let i = 0; i < 3; i++) await admin.createArticle({ title: `AI ${i}`, slug: `ai-${i}`, categoryId: cat.id, type: "free", status: "draft", content: "https://r2.example/x.json", excerpt: "x", source: "Bilim Manba AI" });
 tg.length = 0;
+// Qo'lda tasdiqlash rejimida (avtomatik chop etish o'chiq) — kutilayotganlar chegarasi
+await drafts.updateSettings({ autoPublish: false });
 const r = await drafts.runDailyIfDue(new Date("2026-10-20T03:00:00Z"));
 check("kunlik: 3 ta kutilmoqda → skipped + adminga xabar", r === "skipped" && tg.some((x) => x.method === "sendMessage" && /Kunlik AI qoralama yozilmadi/.test(x.body.text)), r);
 

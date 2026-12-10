@@ -482,7 +482,9 @@ export class AdminController {
   }
 
   @Put('sport')
-  updateSportSettings(@Body() body: { daily?: boolean; queue?: string[] }) {
+  updateSportSettings(
+    @Body() body: { daily?: boolean; queue?: string[]; days?: number[] },
+  ) {
     return this.drafts.updateSportSettings(body);
   }
 
@@ -499,7 +501,13 @@ export class AdminController {
 
   @Put('drafts/settings')
   updateDraftSettings(
-    @Body() body: { daily?: boolean; topics?: string[]; autoSeries?: boolean },
+    @Body()
+    body: {
+      daily?: boolean;
+      topics?: string[];
+      autoSeries?: boolean;
+      autoPublish?: boolean;
+    },
   ) {
     return this.drafts.updateSettings(body);
   }

@@ -127,19 +127,19 @@ const ready = []; drafts.alerts.draftReady = async (a) => { ready.push(a.title);
 r = await drafts.runDailyIfDue(T("2026-11-20", 10));
 check("kunlik (haftalik kino kuni): kino yozildi, mavzu navbatda qoldi", r === "done" && calls.length === before + 1 && calls.at(-1).categoryId === kino.id && calls.at(-1).topic === undefined && (await drafts.getSettings()).topics[0] === "Amir Temur", JSON.stringify(calls.at(-1)));
 const weekly = (await db.query(`SELECT status, "scheduledAt" FROM articles ORDER BY id DESC LIMIT 1`)).rows[0];
-check("haftalik kino — oddiy qoralama (avtomatik chiqmaydi), admin'ga xabar", weekly.status === "draft" && weekly.scheduledAt === null && ready.length === 1);
+check("haftalik kino — kunlik maqoladek avtomatik: bugun 10:30–23:00 oralig'ida, admin'ga xabar", weekly.status === "draft" && new Date(weekly.scheduledAt) >= T("2026-11-20", 10, 30) && new Date(weekly.scheduledAt) <= T("2026-11-20", 23) && ready.length === 0 && /Bugungi maqola tayyor/.test(alerts.at(-1)), JSON.stringify(weekly));
 check("o'sha kuni ikkinchi maqola yo'q", (await drafts.runDailyIfDue(T("2026-11-20", 15))) === "skipped" && (await drafts.runKinoIfDue(T("2026-11-20", 15))) === "skipped" && calls.length === before + 1);
 // Kino endi yangi (stub maqola hozir yaratildi) — ertasi kuni odatdagi mavzu
 await db.query(`UPDATE articles SET "createdAt" = '2026-11-20T05:00:00Z' WHERE id = (SELECT MAX(id) FROM articles)`);
 r = await drafts.runDailyIfDue(T("2026-11-21", 10));
 check("ertasi kuni: odatdagi navbat (Amir Temur), kuniga bitta", r === "done" && calls.length === before + 2 && calls.at(-1).topic === "Amir Temur" && (await drafts.runKinoIfDue(T("2026-11-21", 11))) === "skipped", JSON.stringify(calls.at(-1)));
 
-// Navbatda film bor kunda: oddiy maqola HAM, kino HAM (kuniga 2 ta)
+// Navbatda film bor kunda: kuniga bitta — kino (oddiy maqola ertaga)
 await drafts.updateSettings({ topics: ["Ibn Sino"] });
 await drafts.updateKinoSettings({ queue: ["Coco (2017 film)"] });
 const b2 = calls.length;
 const d1 = await drafts.runDailyIfDue(T("2026-11-22", 7)), k1 = await drafts.runKinoIfDue(T("2026-11-22", 7));
-check("film navbatda: kunlik maqola + kino (2 ta)", d1 === "done" && k1 === "done" && calls.length === b2 + 2 && calls[b2].topic === "Ibn Sino" && calls[b2 + 1].topic === "Coco (2017 film)" && calls[b2 + 1].skipCheck === true, JSON.stringify(calls.slice(b2)));
+check("film navbatda: kuniga bitta — faqat kino", d1 === "skipped" && k1 === "done" && calls.length === b2 + 1 && calls[b2].topic === "Coco (2017 film)" && calls[b2].skipCheck === true && (await drafts.getSettings()).topics[0] === "Ibn Sino", JSON.stringify(calls.slice(b2)));
 
 // Admin tugmasi: navbatni o'zgartirish va hozir yozish
 st = await drafts.updateKinoSettings({ queue: ["  Inside Out 2 ", "", "Paddington 2"] });
@@ -181,17 +181,37 @@ check("sport 1-kun: mavzu navbatdan chiqdi", sp.queue[0] === SPORT_START_TOPICS[
 check("sport: o'sha kuni ikkinchi marta yozilmaydi", (await drafts.runSportIfDue(T("2026-12-12", 15))) === "skipped" && calls.length === before0 + 1);
 // Navbat bo'sh — AI Sport bo'limidan o'zi tanlaydi (har kuni chiqadi)
 await drafts.updateSportSettings({ queue: [] });
-sr = await drafts.runSportIfDue(T("2026-12-13", 9));
+sr = await drafts.runSportIfDue(T("2026-12-15", 9));
 check("sport: navbat bo'sh — AI Sport bo'limidan mavzu tanlaydi", sr === "done" && !calls.at(-1).topic && calls.at(-1).categoryId === sportCat.id, JSON.stringify(calls.at(-1)));
 // Xato — Wikipedia'da yo'q mavzu navbatdan chiqadi
 await drafts.updateSportSettings({ queue: ["Yo'q mavzu", "Keyingi"] });
 fail = new BadRequestException("Wikipedia'da topilmadi");
-sr = await drafts.runSportIfDue(T("2026-12-14", 9));
+sr = await drafts.runSportIfDue(T("2026-12-17", 9));
 sp = await drafts.getSportSettings();
 check("sport: xato — navbatdan chiqadi, xato yoziladi, admin'ga xabar", sr === "failed" && sp.queue.length === 1 && sp.queue[0] === "Keyingi" && /Yo'q mavzu/.test(sp.lastError) && failed.some((f) => /Sport/.test(f[0])), JSON.stringify(sp));
 fail = null;
 await drafts.updateSportSettings({ daily: false });
-check("sport: o'chirilgan — yozilmaydi", (await drafts.runSportIfDue(T("2026-12-15", 9))) === "skipped" && (await drafts.getSportSettings()).daily === false);
+check("sport: o'chirilgan — yozilmaydi", (await drafts.runSportIfDue(T("2026-12-19", 9))) === "skipped" && (await drafts.getSportSettings()).daily === false);
+await drafts.updateSportSettings({ daily: true, queue: [] });
+
+// ---------- Kuniga bitta: sport kunlari (sesh, pay, shan), qolganlari — kunlik, avtomatik ----------
+check("hafta kuni (Toshkent): 2026-12-12 — shanba (6), 12-13 — yakshanba (7)", DraftsService.isoWeekday(T("2026-12-12", 9)) === 6 && DraftsService.isoWeekday(T("2026-12-13", 0, 30)) === 7);
+check("bugungi tur: shanba — sport, yakshanba — kunlik", (await drafts.todaysSlot(T("2026-12-26", 9))) === "sport" && (await drafts.todaysSlot(T("2026-12-27", 9))) === "daily");
+const rp = DraftsService.randomPublishAt(T("2026-12-27", 7), () => 0), rp2 = DraftsService.randomPublishAt(T("2026-12-27", 7), () => 0.9999);
+check("tasodifiy vaqt: ertalab yozilsa — 09:00 dan 23:00 gacha", rp.getTime() === T("2026-12-27", 9).getTime() && rp2 <= T("2026-12-27", 23) && rp2 >= T("2026-12-27", 22, 59), `${rp.toISOString()} ${rp2.toISOString()}`);
+check("tasodifiy vaqt: 15:00 da yozilsa — 15:30 dan oldin emas", DraftsService.randomPublishAt(T("2026-12-27", 15), () => 0).getTime() === T("2026-12-27", 15, 30).getTime());
+await drafts.updateSettings({ topics: ["Al-Xorazmiy"] });
+const b3 = calls.length;
+check("sport kuni (shanba): kunlik maqola yozilmaydi — o'rniga sport", (await drafts.runDailyIfDue(T("2026-12-26", 9))) === "skipped" && (await drafts.runSportIfDue(T("2026-12-26", 9))) === "done" && calls.length === b3 + 1 && calls.at(-1).categoryId === sportCat.id);
+check("sport bo'lmagan kun (yakshanba): sport yozilmaydi", (await drafts.runSportIfDue(T("2026-12-27", 9))) === "skipped");
+const rd = await drafts.runDailyIfDue(T("2026-12-27", 9));
+const dArt = (await db.query(`SELECT status, "scheduledAt" FROM articles ORDER BY id DESC LIMIT 1`)).rows[0];
+check("yakshanba: kunlik maqola o'zi chiqadi — 09:30–23:00 oralig'ida tasodifiy", rd === "done" && dArt.status === "draft" && new Date(dArt.scheduledAt) >= T("2026-12-27", 9, 30) && new Date(dArt.scheduledAt) <= T("2026-12-27", 23) && /Bugungi maqola tayyor/.test(alerts.at(-1)), JSON.stringify(dArt));
+check("kech (22:30) — kunlik maqola ertaga", (await drafts.runDailyIfDue(T("2026-12-29", 22, 30))) === "skipped" && (await drafts.getSettings()).lastRun === "2026-12-27");
+await drafts.updateSportSettings({ days: [1, 1, 9, 3] });
+check("sport kunlari sozlanadi (noto'g'rilari tashlanadi)", JSON.stringify((await drafts.getSportSettings()).days) === "[1,3]");
+await drafts.updateSettings({ autoPublish: false });
+check("avtomatik chop etish o'chirilsa — sozlamada ko'rinadi", (await drafts.getSettings()).autoPublish === false);
 
 await app.close();
 await server.stop();
