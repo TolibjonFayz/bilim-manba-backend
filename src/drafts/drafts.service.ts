@@ -75,6 +75,31 @@ export const KINO_START_TOPICS = [
   'https://en.wikipedia.org/wiki/Thunderbolts*',
   'https://en.wikipedia.org/wiki/Doctor_Strange_in_the_Multiverse_of_Madness',
 ];
+/**
+ * Sport: har kuni bitta maqola, soat SPORT_PUBLISH_HOUR da o'zi chiqadi
+ * (2026-12-10: statistikada sport maqolalari tarixdan ~7 baravar ko'p
+ * o'qilgan). Navbat bo'sh bo'lsa — AI Sport bo'limidan o'zi mavzu tanlaydi.
+ */
+const SPORT_PUBLISH_HOUR = 20;
+export const SPORT_START_TOPICS = [
+  'https://en.wikipedia.org/wiki/Uzbekistan_national_football_team',
+  'https://en.wikipedia.org/wiki/2026_FIFA_World_Cup',
+  'https://en.wikipedia.org/wiki/Abdukodir_Khusanov',
+  'https://en.wikipedia.org/wiki/Eldor_Shomurodov',
+  'https://en.wikipedia.org/wiki/Bakhodir_Jalolov',
+  'https://en.wikipedia.org/wiki/Uzbekistan_at_the_2024_Summer_Olympics',
+  'https://en.wikipedia.org/wiki/Pakhtakor_Tashkent_FK',
+  'https://en.wikipedia.org/wiki/Hasanboy_Dusmatov',
+  'https://en.wikipedia.org/wiki/Nodirbek_Abdusattorov',
+  'https://en.wikipedia.org/wiki/UEFA_Champions_League',
+  'https://en.wikipedia.org/wiki/El_Cl%C3%A1sico',
+  'https://en.wikipedia.org/wiki/Ballon_d%27Or',
+  'https://en.wikipedia.org/wiki/Lionel_Messi',
+  'https://en.wikipedia.org/wiki/Cristiano_Ronaldo',
+  'https://en.wikipedia.org/wiki/Premier_League',
+  'https://en.wikipedia.org/wiki/Pel%C3%A9',
+  'https://en.wikipedia.org/wiki/Diego_Maradona',
+];
 const TASHKENT_OFFSET_MS = 5 * 60 * 60 * 1000;
 const MAX_WAIT_MS = 6 * 60 * 60 * 1000;
 
@@ -384,6 +409,14 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
     // darhol chop etib yubormasin)
     // 2026-11-12: 5 ta film kino navbatiga (birinchi kunlik tekshiruvdan oldin)
     // (jadvallar yaratilgandan keyin, birinchi kunlik tekshiruvdan — 60 s — oldin)
+    // 2026-12-10: sport navbati (O'zbekiston sporti birinchi)
+    setTimeout(
+      () =>
+        void this.sportKickoffOnce().catch((err) =>
+          this.logger.error(`Sport navbatini boshlashda xato: ${err?.message}`),
+        ),
+      25 * 1000,
+    ).unref();
     setTimeout(
       () =>
         void this.kinoKickoffOnce().catch((err) =>
@@ -637,6 +670,181 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
       }
     } finally {
       this.kinoRunning = false;
+    }
+  }
+
+  // ---------- Sport: har kuni bittadan (navbat yoki AI tanlagan mavzu) ----------
+
+  private sportRunning = false;
+
+  private async getSportQueue(): Promise<string[]> {
+    try {
+      const v = JSON.parse((await this.getSetting('sport_queue')) ?? '[]');
+      return Array.isArray(v) ? v.map(String).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async removeSportTopic(topic: string) {
+    const list = await this.getSportQueue();
+    const i = list.indexOf(topic);
+    if (i >= 0) list.splice(i, 1);
+    await this.setSetting('sport_queue', JSON.stringify(list));
+  }
+
+  /** Bir marta: boshlang'ich sport mavzulari (O'zbekiston sporti birinchi) */
+  async sportKickoffOnce() {
+    const key = 'once_sport_queue_v1';
+    if (await this.getSetting(key)) return;
+    await this.setSetting(key, new Date().toISOString());
+    const queue = await this.getSportQueue();
+    await this.setSetting(
+      'sport_queue',
+      JSON.stringify([
+        ...SPORT_START_TOPICS,
+        ...queue.filter((t) => !SPORT_START_TOPICS.includes(t)),
+      ]),
+    );
+  }
+
+  private async sportCategory() {
+    const cats = (await this.categoryModel.findAll({
+      attributes: ['id', 'name'],
+      raw: true,
+    })) as unknown as { id: number; name: string }[];
+    return cats.find((c) => c.name.trim().toLowerCase() === 'sport') ?? null;
+  }
+
+  /** Bugun soat SPORT_PUBLISH_HOUR da (o'tib ketgan bo'lsa — 30 daqiqadan keyin) */
+  static sportPublishAt(now = new Date()): Date {
+    const local = new Date(now.getTime() + TASHKENT_OFFSET_MS);
+    local.setUTCHours(SPORT_PUBLISH_HOUR, 0, 0, 0);
+    const at = new Date(local.getTime() - TASHKENT_OFFSET_MS);
+    const soon = new Date(now.getTime() + 30 * 60 * 1000);
+    return at > soon ? at : soon;
+  }
+
+  async getSportSettings() {
+    const sport = await this.sportCategory();
+    const [daily, queue, lastRun, lastError, last] = await Promise.all([
+      this.getSetting('sport_daily'),
+      this.getSportQueue(),
+      this.getSetting('sport_last_run'),
+      this.getSetting('sport_last_error'),
+      sport
+        ? (this.articleModel.findOne({
+            where: { categoryId: sport.id },
+            attributes: ['id', 'title', 'status', 'scheduledAt', 'createdAt'],
+            order: [['createdAt', 'DESC']],
+            raw: true,
+          }) as any)
+        : null,
+    ]);
+    return {
+      daily: daily !== 'off',
+      queue,
+      publishHour: SPORT_PUBLISH_HOUR,
+      lastRun,
+      lastError: lastError || null,
+      running: this.sportRunning,
+      lastSport: last ?? null,
+      hasCategory: Boolean(sport),
+    };
+  }
+
+  async updateSportSettings(dto: { daily?: boolean; queue?: unknown }) {
+    if (typeof dto?.daily === 'boolean') {
+      await this.setSetting('sport_daily', dto.daily ? 'on' : 'off');
+    }
+    if (Array.isArray(dto?.queue)) {
+      const queue = dto.queue
+        .map((t) => String(t ?? '').trim())
+        .filter(Boolean)
+        .slice(0, 60)
+        .map((t) => t.slice(0, 300));
+      await this.setSetting('sport_queue', JSON.stringify(queue));
+    }
+    return this.getSportSettings();
+  }
+
+  /** Admin tugmasi: navbatdagi sport maqolasini hozir yozish (fonda) */
+  runSportNow() {
+    if (this.sportRunning) {
+      throw new BadRequestException('Sport maqolasi allaqachon yozilmoqda');
+    }
+    void this.runSportIfDue(new Date(), true).catch((err) =>
+      this.logger.error(`Sport: ${err?.message}`),
+    );
+    return { started: true };
+  }
+
+  /**
+   * Kuniga bitta sport maqolasi: navbatdagi mavzu (yo'q bo'lsa — AI Sport
+   * bo'limidan tanlaydi). Soat SPORT_PUBLISH_HOUR ga rejalashtiriladi, admin
+   * Telegram'da xabar oladi va kerak bo'lsa bekor qiladi.
+   */
+  async runSportIfDue(
+    now = new Date(),
+    force = false,
+  ): Promise<'done' | 'skipped' | 'failed'> {
+    if (this.sportRunning) return 'skipped';
+    if (!this.getLlm()) return 'skipped';
+    const startedAt = Date.now();
+    const local = new Date(now.getTime() + TASHKENT_OFFSET_MS);
+    if (!force && local.getUTCHours() < DAILY_HOUR) return 'skipped';
+    const today = tashkentDay(now);
+
+    this.sportRunning = true;
+    try {
+      if (!force && (await this.getSetting('sport_daily')) === 'off')
+        return 'skipped';
+      if (!force && (await this.getSetting('sport_last_run')) === today)
+        return 'skipped';
+      const sport = await this.sportCategory();
+      if (!sport) return 'skipped';
+      const topic = (await this.getSportQueue())[0];
+      await this.setSetting('sport_last_run', today);
+      try {
+        const article = await this.generate(
+          topic
+            ? { topic, categoryId: sport.id, skipCheck: true }
+            : { categoryId: sport.id },
+        );
+        const at = DraftsService.sportPublishAt(
+          new Date(now.getTime() + (Date.now() - startedAt)),
+        );
+        await article.update({ scheduledAt: at } as any);
+        await this.publishing.refreshSchedule();
+        if (topic) await this.removeSportTopic(topic);
+        await this.setSetting('sport_last_error', '');
+        const hhmm = new Date(at.getTime() + TASHKENT_OFFSET_MS)
+          .toISOString()
+          .slice(11, 16);
+        const facts = await this.factCheck.count(article.id);
+        await this.alerts.send(
+          `⚽ <b>Sport maqolasi tayyor</b>\n\n${escapeHtml(article.title)}\n\nBugun soat <b>${hhmm}</b> da saytga, Telegram va Instagram'ga o'zi chiqadi.${facts ? `\n\n🔍 Fakt-tekshiruv: <b>${facts} ta shubhali joy</b> — chiqishidan oldin ko'rib qo'ying.` : ''}\nO'zgartirish yoki bekor qilish uchun ko'rish sahifasini oching.`,
+          { text: "👀 Ko'rib chiqish", path: `/admin/articles/${article.id}/preview` },
+        );
+        this.logger.log(`Sport maqolasi: ${article.slug} → ${at.toISOString()}`);
+        return 'done';
+      } catch (err: any) {
+        await this.setSetting(
+          'sport_last_error',
+          `${today}: ${topic ? `"${topic}" — ` : ''}${err?.message ?? 'xato'}`,
+        );
+        await this.alerts.draftFailed(
+          `Sport maqolasi: ${String(err?.message ?? 'xato')}`,
+          topic,
+          true,
+        );
+        if (topic && err instanceof BadRequestException) {
+          await this.removeSportTopic(topic);
+        }
+        return 'failed';
+      }
+    } finally {
+      this.sportRunning = false;
     }
   }
 
@@ -2078,6 +2286,11 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
       await this.runKinoIfDue();
     } catch (err: any) {
       this.logger.error(`Kunlik kino: ${err?.message}`);
+    }
+    try {
+      await this.runSportIfDue();
+    } catch (err: any) {
+      this.logger.error(`Kunlik sport: ${err?.message}`);
     }
     this.schedule();
   }

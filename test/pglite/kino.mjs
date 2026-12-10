@@ -17,7 +17,7 @@ const { AdminModule } = require(BE + "dist/admin/admin.module");
 const { AdminService } = require(BE + "dist/admin/admin.service");
 const { ArticlesModule } = require(BE + "dist/articles/articles.module");
 const { DatabaseModule } = require(BE + "dist/database/database.module");
-const { DraftsService, KINO_START_TOPICS } = require(BE + "dist/drafts/drafts.service");
+const { DraftsService, KINO_START_TOPICS, SPORT_START_TOPICS } = require(BE + "dist/drafts/drafts.service");
 const { QuizService } = require(BE + "dist/quiz/quiz.service");
 
 let fails = 0;
@@ -159,6 +159,38 @@ const nowArt = (await db.query(`SELECT * FROM articles ORDER BY id DESC LIMIT 1`
 check("darhol: navbatdagi film yozilib, kutmasdan chop etiladi", rNow === "done" && calls.length === beforeNow + 1 && calls.at(-1).topic === "Paddington 2" && published.includes(nowArt.id) && nowArt.status === "published" && !nowArt.scheduledAt, JSON.stringify({ rNow, topic: calls.at(-1)?.topic, published }));
 check("darhol: navbatdan olib tashlanadi va admin'ga 'chop etildi' xabari", !(await drafts.getKinoSettings()).queue.includes("Paddington 2") && /chop etildi/.test(alerts.at(-1)));
 check("bir martalik ish: ikkinchi marta ishlamaydi", await (async () => { const c = calls.length; await drafts.kinoRetryNowOnce(); await drafts.kinoRetryNowOnce(); return calls.length === c + 1; })());
+
+// ---------- Sport: har kuni bittadan, 20:00 da ----------
+check("sport: ertalab yozilsa — 20:00", DraftsService.sportPublishAt(T("2026-12-11", 9)).getTime() === T("2026-12-11", 20).getTime());
+check("sport: 21:00 da yozilsa — 30 daqiqadan keyin", DraftsService.sportPublishAt(T("2026-12-11", 21)).getTime() === T("2026-12-11", 21, 30).getTime());
+await drafts.sportKickoffOnce(); await drafts.sportKickoffOnce();
+let sp = await drafts.getSportSettings();
+check("sport kickoff: O'zbekiston terma jamoasi birinchi, takrorlanmaydi", sp.queue.length === SPORT_START_TOPICS.length && /Uzbekistan_national_football_team/.test(sp.queue[0]) && sp.daily === true, JSON.stringify(sp.queue.slice(0, 2)));
+check("sport: bo'lim yo'q — o'tkazib yuboriladi", sp.hasCategory === false && (await drafts.runSportIfDue(T("2026-12-11", 9))) === "skipped");
+const sportCat = await admin.createCategory({ name: "Sport", slug: "Sport" });
+const before0 = calls.length; alerts.length = 0; fail = null;
+check("sport: 05:00 da — hali erta", (await drafts.runSportIfDue(T("2026-12-12", 5))) === "skipped" && calls.length === before0);
+let sr = await drafts.runSportIfDue(T("2026-12-12", 9));
+const sArt = (await db.query(`SELECT "scheduledAt", "categoryId", status FROM articles ORDER BY id DESC LIMIT 1`)).rows[0];
+check("sport 1-kun: navbatdagi mavzu, Sport bo'limi, skipCheck", sr === "done" && calls.at(-1).topic === SPORT_START_TOPICS[0] && calls.at(-1).categoryId === sportCat.id && calls.at(-1).skipCheck === true, JSON.stringify(calls.at(-1)));
+check("sport 1-kun: 20:00 ga rejalashtirildi, qoralama holatida", new Date(sArt.scheduledAt).getTime() === T("2026-12-12", 20).getTime() && sArt.status === "draft", JSON.stringify(sArt));
+check("sport 1-kun: admin'ga ⚽ xabar (20:00)", /Sport maqolasi tayyor/.test(alerts.at(-1)) && alerts.at(-1).includes("20:00"));
+sp = await drafts.getSportSettings();
+check("sport 1-kun: mavzu navbatdan chiqdi", sp.queue[0] === SPORT_START_TOPICS[1] && sp.lastRun === "2026-12-12");
+check("sport: o'sha kuni ikkinchi marta yozilmaydi", (await drafts.runSportIfDue(T("2026-12-12", 15))) === "skipped" && calls.length === before0 + 1);
+// Navbat bo'sh — AI Sport bo'limidan o'zi tanlaydi (har kuni chiqadi)
+await drafts.updateSportSettings({ queue: [] });
+sr = await drafts.runSportIfDue(T("2026-12-13", 9));
+check("sport: navbat bo'sh — AI Sport bo'limidan mavzu tanlaydi", sr === "done" && !calls.at(-1).topic && calls.at(-1).categoryId === sportCat.id, JSON.stringify(calls.at(-1)));
+// Xato — Wikipedia'da yo'q mavzu navbatdan chiqadi
+await drafts.updateSportSettings({ queue: ["Yo'q mavzu", "Keyingi"] });
+fail = new BadRequestException("Wikipedia'da topilmadi");
+sr = await drafts.runSportIfDue(T("2026-12-14", 9));
+sp = await drafts.getSportSettings();
+check("sport: xato — navbatdan chiqadi, xato yoziladi, admin'ga xabar", sr === "failed" && sp.queue.length === 1 && sp.queue[0] === "Keyingi" && /Yo'q mavzu/.test(sp.lastError) && failed.some((f) => /Sport/.test(f[0])), JSON.stringify(sp));
+fail = null;
+await drafts.updateSportSettings({ daily: false });
+check("sport: o'chirilgan — yozilmaydi", (await drafts.runSportIfDue(T("2026-12-15", 9))) === "skipped" && (await drafts.getSportSettings()).daily === false);
 
 await app.close();
 await server.stop();

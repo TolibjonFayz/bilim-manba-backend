@@ -475,6 +475,22 @@ export class AdminController {
     return this.drafts.runKinoNow();
   }
 
+  // Sport: har kuni bitta maqola (navbat yoki AI tanlagan), soat 20:00 da
+  @Get('sport')
+  sportSettings() {
+    return this.drafts.getSportSettings();
+  }
+
+  @Put('sport')
+  updateSportSettings(@Body() body: { daily?: boolean; queue?: string[] }) {
+    return this.drafts.updateSportSettings(body);
+  }
+
+  @Post('sport/run')
+  runSport() {
+    return this.drafts.runSportNow();
+  }
+
   // Kunlik AI qoralama sozlamalari va mavzular navbati
   @Get('drafts/settings')
   draftSettings() {
