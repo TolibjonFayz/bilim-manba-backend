@@ -1,4 +1,5 @@
 import { parseLlmJson } from './json-repair';
+import { quizText } from '../quiz/quiz.service';
 import {
   BadRequestException,
   Injectable,
@@ -255,6 +256,58 @@ export function sanitizeHtml(html: string): string {
     })
     .replace(/<p>\s*<\/p>/g, '')
     .trim();
+}
+
+/** HTML matn ichida ishlatish uchun */
+const escText = (s: string) =>
+  String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+export const FAQ_HEADING = "Ko'p so'raladigan savollar";
+
+/**
+ * Boyitish: yangi bo'limlar va savol-javobni "Shuningdek o'qing"/"Manbalar"
+ * dan OLDIN qo'yadi (bo'lmasa — oxiriga); manba Manbalar ro'yxatida bo'lmasa
+ * qo'shiladi. Savol-javob avval qo'shilgan bo'lsa — qayta qo'shilmaydi.
+ */
+export function insertEnrichment(
+  html: string,
+  add: {
+    sections: { title: string; html: string }[];
+    faq: { q: string; a: string }[];
+    source?: { url: string; title: string } | null;
+  },
+): string {
+  const hasFaq = new RegExp(`<h2>\\s*${FAQ_HEADING.replace(/'/g, "['’]")}\\s*</h2>`, 'i').test(html);
+  const parts = add.sections
+    .filter((s) => s.title && s.html)
+    .map((s) => `<h2>${escText(s.title)}</h2>\n${sanitizeHtml(s.html)}`);
+  if (!hasFaq && add.faq.length) {
+    parts.push(
+      `<h2>${FAQ_HEADING}</h2>\n` +
+        add.faq
+          .filter((f) => f.q && f.a)
+          .map((f) => `<h3>${escText(f.q)}</h3>\n<p>${escText(f.a)}</p>`)
+          .join('\n'),
+    );
+  }
+  if (!parts.length) return html;
+  const block = parts.join('\n');
+  const cut = html.search(
+    /<h2[^>]*>\s*(Shuningdek o'qing|Manbalar|Foydalanilgan manbalar)\s*<\/h2>/i,
+  );
+  let out = cut >= 0 ? `${html.slice(0, cut)}${block}\n${html.slice(cut)}` : `${html}\n${block}`;
+  // Manba ro'yxatda bo'lmasa — "Manbalar" ostiga
+  if (add.source?.url && !out.includes(add.source.url)) {
+    const m = out.match(/<h2[^>]*>\s*Manbalar\s*<\/h2>\s*<ul>/i);
+    const li = `<li><a href="${add.source.url}" target="_blank" rel="noopener">Wikipedia: ${escText(add.source.title)}</a> (CC BY-SA 4.0)</li>`;
+    if (m && m.index !== undefined) {
+      const at = m.index + m[0].length;
+      out = `${out.slice(0, at)}\n${li}${out.slice(at)}`;
+    } else {
+      out = `${out}\n<h2>Manbalar</h2>\n<ul>\n${li}\n</ul>`;
+    }
+  }
+  return out;
 }
 
 export function slugify(title: string): string {
@@ -2519,6 +2572,118 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
       }
     } finally {
       this.dailyRunning = false;
+    }
+  }
+
+  // ---------- Qidiruv uchun boyitish (Search Console "2-sahifada") ----------
+
+  private enrichRunning = new Set<number>();
+
+  /** Boyitish holati (admin): fonda ishlaydi — Cloudflare 100 s dan uzun so'rovni uzadi */
+  async enrichStatus(slug: string) {
+    const raw = await this.getSetting(`enrich_${String(slug).slice(0, 200)}`);
+    try {
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Admin tugmasi: maqolani fonda boyitish */
+  startEnrich(slug: string, queries: string[]) {
+    const s = String(slug ?? '').trim().slice(0, 300);
+    if (!s) throw new BadRequestException("Maqola ko'rsatilmagan");
+    void this.enrichArticle(s, queries).catch((err) =>
+      this.logger.error(`Boyitish (${s}): ${err?.message}`),
+    );
+    return { started: true };
+  }
+
+  /**
+   * Google'da 2-sahifada turgan maqolani boyitish: odamlar qidirayotgan
+   * savollarga javob beradigan 2–3 yangi bo'lim va "Ko'p so'raladigan
+   * savollar". Faktlar — faqat maqolaning o'zidan va Wikipedia manbasidan;
+   * keyin fakt-tekshiruv. Sarlavha o'zgarmaydi (havola va o'rin saqlansin),
+   * tavsif (excerpt) qidiruvga mos qilib yangilanadi.
+   */
+  async enrichArticle(slug: string, queries: string[] = []) {
+    const llm = this.getLlm();
+    if (!llm) throw new ServiceUnavailableException('AI kaliti sozlanmagan');
+    const article = await this.articleModel.findOne({ where: { slug } });
+    if (!article) throw new BadRequestException('Maqola topilmadi');
+    const id = article.id;
+    if (this.enrichRunning.has(id))
+      throw new BadRequestException('Bu maqola allaqachon boyitilmoqda');
+    const key = `enrich_${slug.slice(0, 200)}`;
+    const qs = [...new Set(queries.map((q) => String(q ?? '').trim()).filter(Boolean))]
+      .slice(0, 8)
+      .map((q) => q.slice(0, 120));
+    this.enrichRunning.add(id);
+    await this.setSetting(key, JSON.stringify({ state: 'running', at: new Date().toISOString(), queries: qs }));
+    try {
+      const url = article.get('content') as string;
+      const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+      const html = String(((await res.json()) as any)?.message ?? '');
+      if (html.length < 500) throw new BadRequestException('Maqola matni topilmadi');
+      const title = String(article.get('title') ?? '');
+      let source: WikiSource | null = null;
+      try {
+        source = await this.findTopic(qs[0] ?? title, 9000, llm);
+      } catch {
+        try {
+          source = await this.findTopic(title, 9000, llm);
+        } catch {
+          source = null;
+        }
+      }
+      const raw = await llm.json(
+        `Sen o'zbek ilmiy-ommabop saytining bosh muharririsan. Maqola Google qidiruvida 2-sahifada turibdi. Uni foydaliroq qilish uchun QO'SHIMCHA material yoz (mavjud matnni qayta yozma, takrorlama):
+- sections: 2–3 ta yangi bo'lim, har biri 150–280 so'z. Odamlar qidirayotgan so'rovlardagi savollarga javob bersin va maqolada hali yoritilmagan jihatlarni ochsin. Bo'lim sarlavhasi (title) qisqa va aniq, matni (html) — faqat <p>, <ul>, <ol>, <li>, <strong>, <em>, <h3>.
+- faq: 4–5 ta savol-javob. Savollar odamlar Google'ga yozadigan shaklda (so'rovlardagi so'zlar bilan), javob 1–3 gap.
+- excerpt: maqola tavsifi (Google natijasida chiqadi), 130–160 belgi, asosiy so'rov so'zlari bilan, jozibali, "Ushbu maqolada" bilan boshlanmasin.
+FAKTLAR: faqat MAVJUD MAQOLA va MANBA matnidan ol. Manbada bo'lmagan raqam, sana, ism to'qima. Ishonching komil bo'lmasa — umumiyroq yoz.
+${UZ_RULES}
+${VALUES_RULES}
+Javob faqat JSON: {"excerpt": "...", "sections": [{"title": "...", "html": "..."}], "faq": [{"q": "...", "a": "..."}]}`,
+        `SARLAVHA: ${title}
+QIDIRUV SO'ROVLARI: ${qs.join('; ') || '—'}
+
+MAVJUD MAQOLA:
+${quizText(html, 9000)}
+
+MANBA${source ? ` (Wikipedia: ${source.title})` : ''}:
+${source?.text?.slice(0, 9000) ?? "yo'q — faqat mavjud maqoladan foydalan"}`,
+      );
+      const j = parseLlmJson(raw);
+      const sections = (Array.isArray(j?.sections) ? j.sections : [])
+        .slice(0, 3)
+        .map((x: any) => ({ title: normalize(String(x?.title ?? '')).slice(0, 120), html: String(x?.html ?? '') }));
+      const faq = (Array.isArray(j?.faq) ? j.faq : [])
+        .slice(0, 5)
+        .map((x: any) => ({ q: normalize(String(x?.q ?? '')).slice(0, 200), a: normalize(String(x?.a ?? '')).slice(0, 600) }));
+      if (!sections.length && !faq.length) throw new Error("AI qo'shimcha matn bermadi");
+      const next = insertEnrichment(html, {
+        sections,
+        faq,
+        source: source ? { url: source.url, title: source.title } : null,
+      });
+      const newUrl = await this.cloudflare.uploadJson({ message: next }, `${slug}-${Date.now()}.json`);
+      const excerpt = normalize(String(j?.excerpt ?? '')).trim().slice(0, 300);
+      await article.update({ content: newUrl, ...(excerpt.length >= 60 ? { excerpt } : {}) } as any);
+      const added = { sections: sections.length, faq: faq.length, words: Math.round((plainLength(next) - plainLength(html)) / 6) };
+      await this.setSetting(key, JSON.stringify({ state: 'done', at: new Date().toISOString(), queries: qs, ...added }));
+      this.logger.log(`Boyitildi: ${slug} (+${added.sections} bo'lim, +${added.faq} savol)`);
+      // Fakt-tekshiruv: yangi matn manba bilan solishtiriladi (fonda)
+      if (source) void this.factCheck.check(id, next, `${source.title}\n${source.text}`).catch(() => null);
+      return { articleId: id, contentChanged: true, ...added };
+    } catch (err: any) {
+      await this.setSetting(
+        key,
+        JSON.stringify({ state: 'failed', at: new Date().toISOString(), queries: qs, error: String(err?.message ?? err).slice(0, 300) }),
+      );
+      throw err;
+    } finally {
+      this.enrichRunning.delete(id);
     }
   }
 }

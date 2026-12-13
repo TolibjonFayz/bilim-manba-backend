@@ -475,6 +475,25 @@ export class AdminController {
     return this.drafts.runKinoNow();
   }
 
+  // Qidiruv uchun boyitish: 2-sahifadagi maqolaga yangi bo'limlar va savol-javob (fonda)
+  @Post('enrich')
+  enrich(@Body() body: { slug?: string; queries?: string[] }) {
+    const slug = String(body?.slug ?? '').trim().slice(0, 300);
+    if (!slug) throw new BadRequestException("Maqola ko'rsatilmagan");
+    const queries = Array.isArray(body?.queries) ? body.queries.map(String) : [];
+    void this.drafts
+      .enrichArticle(slug, queries)
+      // Matn o'zgardi — eski audio mos emas, navbatda qayta yaratiladi
+      .then((r) => this.audio.invalidate(r.articleId))
+      .catch((err) => this.audioLogger.warn(`Boyitish (${slug}): ${err?.message}`));
+    return { started: true };
+  }
+
+  @Get('enrich')
+  enrichStatus(@Query('slug') slug: string) {
+    return this.drafts.enrichStatus(String(slug ?? ''));
+  }
+
   // Sport: har kuni bitta maqola (navbat yoki AI tanlagan), soat 20:00 da
   @Get('sport')
   sportSettings() {

@@ -256,6 +256,14 @@ export class SearchConsoleService {
       .filter((r) => r.kind)
       .sort((a, b) => b.impressions - a.impressions)
       .slice(0, 12);
+    // Har so'rov uchun eng yaxshi o'rindagi sahifa (boyitish tugmasi uchun)
+    const best = new Map(
+      (await this.demand(90).catch(() => [] as DemandRow[])).map((d) => [d.query, d.page]),
+    );
+    const opportunitiesWithPage = opportunities.map((o) => ({
+      ...o,
+      page: best.get(o.key) ?? null,
+    }));
 
     const data = {
       configured: true,
@@ -273,7 +281,7 @@ export class SearchConsoleService {
       })),
       countries: mapRows(countries),
       devices: mapRows(devices),
-      opportunities,
+      opportunities: opportunitiesWithPage,
       sitemaps: sitemaps.map((s: any) => ({
         path: s.path,
         lastSubmitted: s.lastSubmitted ?? null,
