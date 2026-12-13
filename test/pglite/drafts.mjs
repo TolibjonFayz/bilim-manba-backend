@@ -316,7 +316,7 @@ if (!REAL) {
   check("kunlik 1-kun: qidiruv sinaldi, yangi so'rov yo'q → bo'limlar navbatidan yozildi", d1 === "done" && demandCalls === dc0 + 1, `${d1} ${(await drafts.getSettings()).lastError}`);
   await db.query(`UPDATE articles SET status='published' WHERE source = $1`, [AI_SOURCE]);
   const d2 = await drafts.runDailyIfDue(new Date("2026-11-02T03:00:00Z"));
-  check("kunlik 2-kun: bo'limlar navbati (qidiruv chaqirilmadi)", d2 === "done" && demandCalls === dc0 + 1, d2);
+  check("kunlik 2-kun: maktab navbati (2026-12-13 dan maktab ikki baravar ko'p)", d2 === "done" && (await db.query(`SELECT value FROM app_settings WHERE key='ai_next_source'`)).rows[0]?.value === "school2", d2);
   // Maktab o'quvchilari uchun: navbatdan mavzu, o'quvchi uslubi, belgilash
   await db.query(`UPDATE articles SET status='published' WHERE source = $1`, [AI_SOURCE]);
   drafts.school.llmOverride = { name: "fake", sourceBudget: 30000, json: async () => JSON.stringify({ topics: [{ title: "Fotosintez", topic: "Photosynthesis", subject: "Fan", grade: 6 }] }) };
@@ -343,7 +343,7 @@ if (!REAL) {
     await drafts.runDailyIfDue(new Date(`${day}T03:00:00Z`));
     await db.query(`UPDATE articles SET status='published' WHERE source = $1`, [AI_SOURCE]);
   }
-  check("kunlik aylanish: qidiruv → maktab → bo'limlar → qidiruv", order.join(",") === "search,school,rotation,search", order.join(","));
+  check("kunlik aylanish: qidiruv → maktab → maktab → bo'limlar", order.join(",") === "search,school,school2,rotation", order.join(","));
   await db.query(`UPDATE articles SET status='published' WHERE source = $1`, [AI_SOURCE]);
 
 }

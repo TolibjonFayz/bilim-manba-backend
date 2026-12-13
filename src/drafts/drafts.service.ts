@@ -403,6 +403,11 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit() {
+    // Maktab mavzulari Google qidiruv talabiga qarab tanlansin
+    this.school.demandProvider = () => this.searchConsole.demand(90);
+    // 2026-12-13: qidiruvdan keladiganlar deyarli hammasi maktab mavzulari,
+    // saytda esa ular kam — talab bor sinf-fanlar mavzulari navbat boshiga
+    setTimeout(() => void this.schoolDemandOnce(), 4 * 60 * 1000).unref();
     // Deploy/uyg'onishdan keyin bugungi qoralama yozilmagan bo'lsa — yoziladi
     this.schedule(60 * 1000);
     // 2026-10-14: 92-qoralamaga 18+ muqova tushgan edi (xavfsizlik filtrlaridan
@@ -434,6 +439,22 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
         ),
       20 * 1000,
     ).unref();
+  }
+
+  /** Bir marta: qidiruv talabi bor sinf-fanlar uchun maktab mavzulari navbat boshiga */
+  async schoolDemandOnce() {
+    const key = 'once_school_demand_v1';
+    try {
+      if (await this.getSetting(key)) return;
+      if (!this.getLlm()) return;
+      await this.setSetting(key, new Date().toISOString());
+      // "Kompyuter fanlari" (bo'lim nomi) maktabda "Informatika" — bitta sahifa
+      await this.school.mergeSubject('Kompyuter fanlari', 'Informatika');
+      const list = await this.school.refill(16);
+      this.logger.log(`Qidiruv talabi bo'yicha maktab mavzulari: ${list.length} ta`);
+    } catch (err: any) {
+      this.logger.error(`Maktab talabi bo'yicha navbat: ${err?.message}`);
+    }
   }
 
   /** Bir marta: "Detektiv qo'ylar" matnini bezatilgan HTML bilan almashtirish */
@@ -2424,20 +2445,20 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
       const topics = weeklyKino ? [] : await this.getTopics();
       const topic = topics[0];
       // Navbat bo'sh: kunma-kun navbat bilan — Google qidiruv talabi → maktab
-      // mavzusi → bo'limlar navbati
+      // → maktab → bo'limlar navbati (2026-12-13: qidiruvdan keladiganlar deyarli
+      // hammasi maktab mavzulari — ular ikki baravar ko'p)
       let source: DraftSource | undefined;
       if (!topic && !weeklyKino) {
+        const CYCLE = ['search', 'school', 'school2', 'rotation'] as const;
         const cur = await this.getSetting('ai_next_source');
-        const now: 'search' | 'school' | 'rotation' =
-          cur === 'school' || cur === 'rotation' ? cur : 'search';
-        source = now === 'rotation' ? undefined : now;
+        const now = (CYCLE as readonly string[]).includes(cur ?? '')
+          ? (cur as (typeof CYCLE)[number])
+          : 'search';
+        source =
+          now === 'rotation' ? undefined : now === 'school2' ? 'school' : now;
         await this.setSetting(
           'ai_next_source',
-          now === 'search'
-            ? 'school'
-            : now === 'school'
-              ? 'rotation'
-              : 'search',
+          CYCLE[(CYCLE.indexOf(now) + 1) % CYCLE.length],
         );
       }
       try {

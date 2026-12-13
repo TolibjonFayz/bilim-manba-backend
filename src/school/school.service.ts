@@ -31,6 +31,70 @@ const clean = (s: unknown, max: number) =>
     .trim()
     .slice(0, max);
 
+/** Maktab fanlari (bo'lim nomidan farqli bo'lishi mumkin: "Kompyuter fanlari" → Informatika) */
+export const SCHOOL_SUBJECTS = [
+  'Tarix',
+  'Biologiya',
+  'Fizika',
+  'Kimyo',
+  'Geografiya',
+  'Matematika',
+  'Informatika',
+  'Adabiyot',
+  'Ona tili',
+  'Ingliz tili',
+];
+const SUBJECT_WORDS: [RegExp, string][] = [
+  [/^(informatika|kompyuter|axborot)/, 'Informatika'],
+  [/^biolog/, 'Biologiya'],
+  [/^(tarix|jahon tarix|o'?zbekiston tarix)/, 'Tarix'],
+  [/^(matem|algebra|geometr)/, 'Matematika'],
+  [/^fizik/, 'Fizika'],
+  [/^kimyo/, 'Kimyo'],
+  [/^geograf/, 'Geografiya'],
+  [/^adabiyot/, 'Adabiyot'],
+  [/^ona tili/, 'Ona tili'],
+  [/^ingliz/, 'Ingliz tili'],
+];
+/** Saytdagi eski nomlar → maktab fani */
+const normalizeSubject = (s: string) =>
+  /^kompyuter fanlari$/i.test(s.trim()) ? 'Informatika' : s;
+
+export type SchoolDemand = { subject: string; grade: number; impressions: number };
+
+/**
+ * Google qidiruv so'rovlaridan "N-sinf FAN" talabi: "10 sinf informatika",
+ * "8-sinf biologiya mavzulari", "informatika 10 sinf", "6 sinf o'zbekiston
+ * tarixi". Sof funksiya (testlanadi). Ko'rinishlar soni bo'yicha kamayish tartibida.
+ */
+export function schoolDemand(
+  rows: { query: string; impressions: number }[],
+): SchoolDemand[] {
+  const acc = new Map<string, SchoolDemand>();
+  for (const r of rows) {
+    const q = String(r.query ?? '')
+      .toLowerCase()
+      .replace(/[‘’ʻʼ`õ]/g, (c) => (c === 'õ' ? "o'" : "'"))
+      .replace(/\s+/g, ' ')
+      .trim();
+    const m =
+      q.match(/(\d{1,2})\s*-?\s*sin[iy]?f\w*\s+(.+)/) ??
+      q.match(/^(.+?)\s+(\d{1,2})\s*-?\s*sin[iy]?f/);
+    if (!m) continue;
+    const [grade, rest] = /^\d/.test(m[1]) ? [m[1], m[2]] : [m[2], m[1]];
+    const g = Number(grade);
+    if (!(g >= 1 && g <= 11)) continue;
+    const words = rest.replace(/^(maktab|uz|maktab uz)\s+/, '').trim();
+    const subject = SUBJECT_WORDS.find(([re]) => re.test(words))?.[1];
+    if (!subject) continue;
+    const k = `${subject}|${g}`;
+    const cur = acc.get(k) ?? { subject, grade: g, impressions: 0 };
+    cur.impressions += Number(r.impressions) || 0;
+    acc.set(k, cur);
+  }
+  return [...acc.values()].sort((a, b) => b.impressions - a.impressions);
+}
+
 const gradeOf = (g: unknown): number | null => {
   const n = Math.round(Number(g));
   return Number.isFinite(n) && n >= 1 && n <= 11 ? n : null;
@@ -49,6 +113,12 @@ export class SchoolService {
   private readonly logger = new Logger(SchoolService.name);
   /** Testlar uchun: soxta model */
   llmOverride?: Llm;
+  /**
+   * Google qidiruv talabi (DraftsService ulaydi: SearchConsoleService.demand).
+   * Bor bo'lsa — yangi mavzular avvalo odamlar qidirayotgan, lekin saytda
+   * maqolasi kam sinf-fanlar uchun tanlanadi.
+   */
+  demandProvider?: () => Promise<{ query: string; impressions: number }[]>;
 
   constructor(
     private readonly config: ConfigService,
@@ -133,8 +203,20 @@ export class SchoolService {
       `INSERT INTO school_articles ("articleId", subject, grade, "createdAt")
        VALUES (:id, :subject, :grade, now())
        ON CONFLICT ("articleId") DO UPDATE SET subject = EXCLUDED.subject, grade = EXCLUDED.grade`,
-      { id: articleId, subject: clean(subject, 60) || 'Umumiy', grade },
+      {
+        id: articleId,
+        subject: normalizeSubject(clean(subject, 60)) || 'Umumiy',
+        grade,
+      },
     );
+  }
+
+  /** Bir fanni boshqasiga qo'shish (masalan, "Kompyuter fanlari" → "Informatika") */
+  async mergeSubject(from: string, to: string) {
+    await this.exec('UPDATE school_articles SET subject = :to WHERE subject = :from', {
+      from,
+      to,
+    });
   }
 
   // ---------- Admin ----------
@@ -214,10 +296,38 @@ export class SchoolService {
     return next;
   }
 
+  /**
+   * Qidiruvda talab bor, saytda maqolasi kam sinf-fanlar (eng ko'pi 8 ta):
+   * "10-sinf Informatika — 384 ko'rinish, saytda 1 ta maqola"
+   */
+  async demandFocus(): Promise<(SchoolDemand & { have: number })[]> {
+    if (!this.demandProvider) return [];
+    let rows: { query: string; impressions: number }[] = [];
+    try {
+      rows = await this.demandProvider();
+    } catch {
+      return [];
+    }
+    const counts = await this.q<{ subject: string; grade: number; n: number }>(
+      `SELECT subject, grade, count(*)::int AS n FROM school_articles
+        WHERE NOT hidden GROUP BY subject, grade`,
+    );
+    const have = (s: string, g: number) =>
+      counts
+        .filter((c) => normalizeSubject(c.subject) === s && Number(c.grade) === g)
+        .reduce((n, c) => n + Number(c.n), 0);
+    return schoolDemand(rows)
+      .filter((d) => d.impressions >= 5)
+      .map((d) => ({ ...d, have: have(d.subject, d.grade) }))
+      .filter((d) => d.have < 8)
+      .slice(0, 8);
+  }
+
   /** AI maktab dasturidan saytda hali yo'q mavzular ro'yxatini tuzadi */
   async refill(count = REFILL): Promise<SchoolTopic[]> {
     const llm = this.getLlm();
     if (!llm) return [];
+    const focus = await this.demandFocus();
     const [categories, existing, used] = await Promise.all([
       this.q<{ name: string }>('SELECT name FROM categories ORDER BY id'),
       this.q<{ title: string }>(
@@ -225,7 +335,17 @@ export class SchoolService {
       ),
       this.getJson<string[]>(USED_KEY, []),
     ]);
-    const subjects = categories.map((c) => c.name);
+    const subjects = [
+      ...new Set([...SCHOOL_SUBJECTS, ...categories.map((c) => c.name)]),
+    ];
+    const focusText = focus.length
+      ? `\nENG AVVALO (ro'yxat boshida) shu sinf-fanlar uchun mavzular ber — o'quvchilar ularni Google'da ko'p qidiryapti, saytda esa maqola kam. Har biriga 2–3 ta, aynan o'sha sinf darsligidagi mavzular (subject va grade aynan shunday bo'lsin):\n${focus
+          .map(
+            (f) =>
+              `- ${f.grade}-sinf ${f.subject} (qidiruvda ${f.impressions} marta ko'rindi, saytda ${f.have} ta maqola)`,
+          )
+          .join('\n')}\nQolganlari — boshqa fan va sinflar, aralash.\n`
+      : '';
     let list: SchoolTopic[] = [];
     try {
       const raw = await llm.json(
@@ -236,7 +356,7 @@ Har mavzu uchun:
 - topic — shu mavzuni yorituvchi INGLIZCHA Wikipedia maqolasining aynan nomi;
 - subject — saytdagi bo'limlardan biri: ${subjects.join(', ')};
 - grade — odatda o'tiladigan sinf (5–11).
-Fanlar va sinflar aralash bo'lsin; saytda bor maqolalarni va avval ishlatilgan mavzularni takrorlama. Musulmon oila o'quvchisiga mos bo'lsin.
+${focusText}Fanlar va sinflar aralash bo'lsin; saytda bor maqolalarni va avval ishlatilgan mavzularni takrorlama. Musulmon oila o'quvchisiga mos bo'lsin.
 Saytdagi maqolalar:
 ${existing.map((a) => `- ${a.title}`).join('\n')}
 Avval ishlatilgan mavzular: ${used.slice(-150).join('; ') || "yo'q"}
@@ -266,8 +386,16 @@ Javob faqat JSON: {"topics": [{"title": "...", "topic": "...", "subject": "...",
       this.logger.warn(`Maktab mavzulari tuzilmadi: ${err?.message}`);
       return [];
     }
-    await this.setJson(QUEUE_KEY, list);
-    this.logger.log(`Maktab navbati to'ldirildi: ${list.length} ta mavzu`);
+    // Yangilari boshida, navbatdagi eskilari keyin (takrorlanmasdan)
+    const old = await this.queue();
+    const keys = new Set(list.map((t) => t.topic.toLowerCase()));
+    await this.setJson(QUEUE_KEY, [
+      ...list,
+      ...old.filter((t) => !keys.has(t.topic.toLowerCase())),
+    ]);
+    this.logger.log(
+      `Maktab navbati to'ldirildi: ${list.length} ta mavzu${focus.length ? ` (qidiruv talabi: ${focus.map((f) => `${f.grade}-${f.subject}`).join(', ')})` : ''}`,
+    );
     return list;
   }
 

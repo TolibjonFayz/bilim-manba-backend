@@ -17,7 +17,7 @@ const { AdminService } = require(BE + "dist/admin/admin.service");
 const { ArticlesModule } = require(BE + "dist/articles/articles.module");
 const { ArticlesService } = require(BE + "dist/articles/articles.service");
 const { DatabaseModule } = require(BE + "dist/database/database.module");
-const { SchoolService } = require(BE + "dist/school/school.service");
+const { SchoolService, schoolDemand } = require(BE + "dist/school/school.service");
 const { DraftsService } = require(BE + "dist/drafts/drafts.service");
 const { QuizService } = require(BE + "dist/quiz/quiz.service");
 
@@ -77,7 +77,7 @@ reply = { topics: [
 const q = await school.refill();
 check("to'ldirish: noma'lum fan va takror tashlandi, fan bo'lim nomiga moslandi", q.length === 3 && q[0].subject === "Biologiya" && q.every((t) => t.subject !== "Astrologiya"), JSON.stringify(q));
 check("to'ldirish: noto'g'ri sinf → null", q.find((t) => t.topic === "Cell (biology)").grade === null);
-check("to'ldirish: prompt 5–11-sinf, bo'limlar va mavjud maqolalar bilan", /5–11-sinflar/.test(prompts.at(-1).sys) && prompts.at(-1).sys.includes("Biologiya, Tarix, Sport") && prompts.at(-1).sys.includes("Maqola hujayra"));
+check("to'ldirish: prompt 5–11-sinf, bo'limlar va mavjud maqolalar bilan", /5–11-sinflar/.test(prompts.at(-1).sys) && prompts.at(-1).sys.includes("Biologiya") && prompts.at(-1).sys.includes("Informatika") && prompts.at(-1).sys.includes("Sport") && prompts.at(-1).sys.includes("Maqola hujayra"));
 
 // 3) Navbatdan olish
 const t1 = await school.nextTopic();
@@ -88,6 +88,35 @@ const t4 = await school.nextTopic();
 check("navbat tugadi → AI qayta to'ldirdi, ishlatilgan mavzu takrorlanmadi", t4?.topic === "Mitosis", JSON.stringify(t4));
 reply = { topics: [] };
 check("AI hech narsa bermasa → null", (await school.nextTopic()) === null);
+
+// 4b) Google qidiruv talabi: "N-sinf FAN" so'rovlari → navbat boshiga
+const dem = schoolDemand([
+  { query: "10 sinf informatika", impressions: 57 },
+  { query: "10-sinf informatika", impressions: 35 },
+  { query: "informatika 10 sinf", impressions: 39 },
+  { query: "maktab uz 5 sinf matematika", impressions: 72 },
+  { query: "8 sinf biologiya mavzulari", impressions: 90 },
+  { query: "6 sinf õzbekiston tarixi", impressions: 4 },
+  { query: "mariana botig'i", impressions: 57 },
+  { query: "14 sinf fizika", impressions: 9 },
+]);
+check("talab: so'rovlar sinf-fanga yig'iladi (yozilish turlari birlashadi)", dem[0].subject === "Informatika" && dem[0].grade === 10 && dem[0].impressions === 131 && dem.some((d) => d.subject === "Matematika" && d.grade === 5) && dem.some((d) => d.subject === "Tarix" && d.grade === 6) && dem.length === 4, JSON.stringify(dem));
+await school.mark(a1.id, "Kompyuter fanlari", 10);
+check("eski bo'lim nomi 'Kompyuter fanlari' → Informatika", (await db.query(`SELECT subject FROM school_articles WHERE "articleId" = $1`, [a1.id])).rows[0].subject === "Informatika");
+school.demandProvider = async () => [{ query: "10 sinf informatika", impressions: 300 }];
+check("talab: 10-Informatika uchun maqola soni hisoblanadi", (await school.demandFocus())[0].have === 1);
+await school.mark(a1.id, "Biologiya", 6);
+school.demandProvider = async () => [{ query: "10 sinf informatika", impressions: 300 }, { query: "8 sinf biologiya mavzulari", impressions: 90 }, { query: "kam", impressions: 1 }];
+const focus = await school.demandFocus();
+check("talab: saytdagi maqolalar soni bilan (10-Informatika: hozir 0 ta)", focus[0].subject === "Informatika" && focus[0].grade === 10 && focus[0].have === 0 && focus.length === 2, JSON.stringify(focus));
+await school.setJson("school_queue", [{ title: "Eski", topic: "Old topic", subject: "Tarix", grade: 7 }]);
+reply = { topics: [{ title: "Algoritmlar", topic: "Algorithm", subject: "Informatika", grade: 10 }] };
+const qd = await school.refill(5);
+check("talab: prompt avvalo shu sinf-fanlarni so'raydi", /ENG AVVALO/.test(prompts.at(-1).sys) && prompts.at(-1).sys.includes("10-sinf Informatika (qidiruvda 300 marta") && prompts.at(-1).sys.includes("saytda 0 ta"));
+check("talab: 'Informatika' bo'lim bo'lmasa ham maktab fani sifatida qabul qilinadi", qd.length === 1 && qd[0].subject === "Informatika");
+const qq = await school.queue();
+check("talab: yangilari boshida, eski navbat saqlanadi", qq[0].topic === "Algorithm" && qq[1].topic === "Old topic" && qq.length === 2, JSON.stringify(qq));
+school.demandProvider = undefined;
 
 // 5) Admin: ro'yxat, olib tashlash, qaytarish, fan/sinf, qo'shish
 const { AdminController } = require(BE + "dist/admin/admin.controller");
