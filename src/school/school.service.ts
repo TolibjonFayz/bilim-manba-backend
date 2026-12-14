@@ -192,7 +192,20 @@ export class SchoolService {
         'SELECT subject, grade FROM school_articles WHERE "articleId" = :id AND NOT hidden',
         { id: articleId },
       );
-      return row ?? null;
+      if (!row) return null;
+      // Shu sinf-fanning boshqa mavzulari (bo'lmasa — shu fanning yaqin sinflari):
+      // o'quvchiga keyingi mavzu, Google'ga sinf sahifasi bilan ichki bog'lanish
+      const siblings = await this.q<{ slug: string; title: string; grade: number | null }>(
+        `SELECT a.slug, a.title, s.grade FROM school_articles s
+           JOIN articles a ON a.id = s."articleId"
+          WHERE s.subject = :subject AND NOT s.hidden AND a.status = 'published'
+            AND a.id <> :id
+          ORDER BY (s.grade IS NOT DISTINCT FROM :grade) DESC,
+                   abs(COALESCE(s.grade, 0) - COALESCE(:grade, 0)), a."createdAt" DESC
+          LIMIT 5`,
+        { subject: row.subject, grade: row.grade, id: articleId },
+      );
+      return { ...row, siblings };
     } catch {
       return null;
     }

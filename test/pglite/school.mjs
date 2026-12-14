@@ -65,6 +65,13 @@ check("belgilanmagan maqola: school null", (await articles.findBySlug("futbol"))
 await school.mark(a3.id, "Biologiya", 9);
 const list = await school.listPublic();
 check("/maktab ro'yxati: faqat chop etilganlar", list.length === 1 && list[0].slug === "hujayra" && list[0].grade === 6, JSON.stringify(list.map((x) => x.slug)));
+// Maqola oxiridagi "shu sinf-fanning boshqa mavzulari"
+const s1 = await mk("mitoz"), s2 = await mk("fotosintez"), s3 = await mk("evolyutsiya");
+await school.mark(s1.id, "Biologiya", 6); await school.mark(s2.id, "Biologiya", 7); await school.mark(s3.id, "Biologiya", 6);
+const sib = (await articles.findBySlug("hujayra")).school.siblings;
+check("qo'shni mavzular: avval o'sha sinf, keyin yaqin sinf; o'zi va qoralama yo'q", sib.length === 3 && sib[0].grade === 6 && sib[1].grade === 6 && sib[2].slug === "fotosintez" && !sib.some((x) => x.slug === "hujayra" || x.slug === "qoralama"), JSON.stringify(sib));
+for (const x of [s1, s2, s3]) await db.query(`DELETE FROM school_articles WHERE "articleId" = $1`, [x.id]);
+for (const x of [s1, s2, s3]) await db.query(`UPDATE articles SET status = 'draft' WHERE id = $1`, [x.id]);
 
 // 2) Navbatni to'ldirish
 reply = { topics: [
