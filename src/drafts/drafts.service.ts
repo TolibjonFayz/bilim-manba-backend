@@ -42,7 +42,7 @@ import { AdminAlertService } from '../publishing/admin-alert.service';
 import { PublishingService } from '../publishing/publishing.service';
 import { DETEKTIV_HTML, DETEKTIV_SLUG } from './data/detektiv-qoylar';
 import { SeriesService } from '../series/series.service';
-import { SchoolService } from '../school/school.service';
+import { SchoolService, schoolFromTitle } from '../school/school.service';
 import { FactCheckService } from './fact-check.service';
 import {
   DemandRow,
@@ -461,6 +461,7 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
     // 2026-12-13: qidiruvdan keladiganlar deyarli hammasi maktab mavzulari,
     // saytda esa ular kam — talab bor sinf-fanlar mavzulari navbat boshiga
     setTimeout(() => void this.schoolDemandOnce(), 4 * 60 * 1000).unref();
+    setTimeout(() => void this.schoolTitlesOnce(), 90 * 1000).unref();
     // Deploy/uyg'onishdan keyin bugungi qoralama yozilmagan bo'lsa — yoziladi
     this.schedule(60 * 1000);
     // 2026-10-14: 92-qoralamaga 18+ muqova tushgan edi (xavfsizlik filtrlaridan
@@ -494,6 +495,18 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
     ).unref();
   }
 
+  /** Bir marta (2026-12-14): sarlavhasida "N-sinf FAN" bor eski maqolalar maktabga */
+  async schoolTitlesOnce() {
+    const key = 'once_school_titles_v1';
+    try {
+      if (await this.getSetting(key)) return;
+      await this.setSetting(key, new Date().toISOString());
+      await this.school.markByTitles();
+    } catch (err: any) {
+      this.logger.error(`Sarlavhadan maktabga belgilash: ${err?.message}`);
+    }
+  }
+
   /** Bir marta: qidiruv talabi bor sinf-fanlar uchun maktab mavzulari navbat boshiga */
   async schoolDemandOnce() {
     const key = 'once_school_demand_v1';
@@ -503,6 +516,7 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
       await this.setSetting(key, new Date().toISOString());
       // "Kompyuter fanlari" (bo'lim nomi) maktabda "Informatika" — bitta sahifa
       await this.school.mergeSubject('Kompyuter fanlari', 'Informatika');
+      await this.school.markByTitles();
       const list = await this.school.refill(16);
       this.logger.log(`Qidiruv talabi bo'yicha maktab mavzulari: ${list.length} ta`);
     } catch (err: any) {
@@ -1784,6 +1798,10 @@ Javob faqat JSON: {"numbers": [n, ...]}`,
         school.subject ?? category?.name ?? 'Umumiy',
         school.grade,
       );
+    } else {
+      // Google talabidan yozilgan "8-sinf biologiya mavzulari" kabi maqola ham maktabga
+      const t = schoolFromTitle(title);
+      if (t) await this.school.mark(article.id, t.subject, t.grade);
     }
     // Fakt-tekshiruv: maqola manbalar bilan solishtiriladi (xato bo'lsa ham qoralama tayyor)
     await this.factCheck.check(article.id, html, sourcesText(sources));

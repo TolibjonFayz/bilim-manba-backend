@@ -95,6 +95,12 @@ export function schoolDemand(
   return [...acc.values()].sort((a, b) => b.impressions - a.impressions);
 }
 
+/** Sarlavhadan sinf va fan: "8-sinf biologiya mavzulari: ..." → {Biologiya, 8} */
+export function schoolFromTitle(title: string): { subject: string; grade: number } | null {
+  const d = schoolDemand([{ query: String(title ?? ''), impressions: 1 }])[0];
+  return d ? { subject: d.subject, grade: d.grade } : null;
+}
+
 const gradeOf = (g: unknown): number | null => {
   const n = Math.round(Number(g));
   return Number.isFinite(n) && n >= 1 && n <= 11 ? n : null;
@@ -222,6 +228,27 @@ export class SchoolService {
         grade,
       },
     );
+  }
+
+  /**
+   * Sarlavhasida "N-sinf FAN" bor, lekin maktabga belgilanmagan chop etilgan
+   * maqolalar (masalan, Google talabidan yozilgan "8-sinf biologiya mavzulari")
+   */
+  async markByTitles(): Promise<number> {
+    const rows = await this.q<{ id: number; title: string }>(
+      `SELECT a.id, a.title FROM articles a
+         LEFT JOIN school_articles s ON s."articleId" = a.id
+        WHERE a.status = 'published' AND s."articleId" IS NULL`,
+    );
+    let n = 0;
+    for (const r of rows) {
+      const m = schoolFromTitle(r.title);
+      if (!m) continue;
+      await this.mark(r.id, m.subject, m.grade);
+      n++;
+    }
+    if (n) this.logger.log(`Sarlavhasidan maktabga belgilandi: ${n} ta maqola`);
+    return n;
   }
 
   /** Bir fanni boshqasiga qo'shish (masalan, "Kompyuter fanlari" → "Informatika") */

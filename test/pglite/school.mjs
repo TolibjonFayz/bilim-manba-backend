@@ -17,7 +17,7 @@ const { AdminService } = require(BE + "dist/admin/admin.service");
 const { ArticlesModule } = require(BE + "dist/articles/articles.module");
 const { ArticlesService } = require(BE + "dist/articles/articles.service");
 const { DatabaseModule } = require(BE + "dist/database/database.module");
-const { SchoolService, schoolDemand } = require(BE + "dist/school/school.service");
+const { SchoolService, schoolDemand, schoolFromTitle } = require(BE + "dist/school/school.service");
 const { DraftsService } = require(BE + "dist/drafts/drafts.service");
 const { QuizService } = require(BE + "dist/quiz/quiz.service");
 
@@ -124,6 +124,15 @@ check("talab: 'Informatika' bo'lim bo'lmasa ham maktab fani sifatida qabul qilin
 const qq = await school.queue();
 check("talab: yangilari boshida, eski navbat saqlanadi", qq[0].topic === "Algorithm" && qq[1].topic === "Old topic" && qq.length === 2, JSON.stringify(qq));
 school.demandProvider = undefined;
+
+// 4c) Sarlavhasida "N-sinf FAN" bor, belgilanmagan maqolalar
+check("sarlavhadan: '8-sinf biologiya mavzulari: ...' → Biologiya 8", JSON.stringify(schoolFromTitle("8-sinf biologiya mavzulari: odam organizmi")) === '{"subject":"Biologiya","grade":8}' && JSON.stringify(schoolFromTitle("Yer yuzi sirlari: 7-sinf geografiya mavzulari nimani o'rgatadi")) === '{"subject":"Geografiya","grade":7}' && schoolFromTitle("Qora tuynuklar") === null);
+const tt = await admin.createArticle({ title: "10-sinf informatika mavzulari va raqamli ko'nikmalar", slug: "inf10", categoryId: bio.id, type: "free", status: "published", content: "https://r2.example/x.json", excerpt: "x" });
+const marked2 = await school.markByTitles();
+const tr = (await db.query(`SELECT subject, grade FROM school_articles WHERE "articleId" = $1`, [tt.id])).rows[0];
+check("markByTitles: belgilanmagan maqola sarlavhasidan belgilandi", marked2 >= 1 && tr?.subject === "Informatika" && tr.grade === 10, JSON.stringify(tr));
+await db.query(`DELETE FROM school_articles WHERE "articleId" = $1`, [tt.id]);
+await db.query(`UPDATE articles SET status = 'draft' WHERE id = $1`, [tt.id]);
 
 // 5) Admin: ro'yxat, olib tashlash, qaytarish, fan/sinf, qo'shish
 const { AdminController } = require(BE + "dist/admin/admin.controller");
