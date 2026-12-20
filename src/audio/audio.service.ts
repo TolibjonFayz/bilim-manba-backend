@@ -51,6 +51,7 @@ const K = {
   day: 'audio_day', // "2026-11-22:3" — bugun nechta maqola ovozlashtirildi
   telegram: 'audio_telegram', // 'off' — kanalga audio yuborilmaydi
   fails: 'audio_fails', // {"139": 2} — maqola necha marta yiqilgani
+  tgError: 'audio_tg_error', // kanalga yuborishdagi oxirgi xato
 };
 
 /**
@@ -174,6 +175,11 @@ export class AudioService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async loop() {
+    try {
+      await this.retryTelegram();
+    } catch (err: any) {
+      this.logger.warn(`Audio (kanal): ${err?.message}`);
+    }
     try {
       await this.tick();
     } catch (err: any) {
@@ -386,10 +392,44 @@ export class AudioService implements OnModuleInit, OnModuleDestroy {
     );
     this.feedCache = undefined;
     this.logger.log(`Audio tayyor: ${a.title} (${seconds} s, ${voice})`);
-    await this.postToTelegram(a.id).catch((err) =>
-      this.logger.warn(`Audio kanalga yuborilmadi (${a.id}): ${err?.message}`),
-    );
+    await this.postToTelegram(a.id).catch(async (err) => {
+      this.logger.warn(`Audio kanalga yuborilmadi (${a.id}): ${err?.message}`);
+      await this.set(K.tgError, `${new Date().toISOString()}: ${String(err?.message ?? err).slice(0, 200)}`);
+    });
     return { url, seconds };
+  }
+
+  /**
+   * 2026-12-20: Telegram bir marta xato bersa audio posti umuman chiqmay
+   * qolardi. Har tekshiruvda (20 daq) yangi maqolaning yuborilmagan audiosi
+   * qayta yuboriladi (3 kun ichida, bittadan).
+   */
+  async retryTelegram(now = new Date()) {
+    if (!this.telegram.configured) return false;
+    if ((await this.get(K.telegram)) === 'off') return false;
+    const [r] = await this.sequelize.query<{ id: number }>(
+      `SELECT a.id FROM article_audio au JOIN articles a ON a.id = au."articleId"
+        WHERE au."tgPostedAt" IS NULL AND a.status = 'published'
+          AND COALESCE(a."scheduledAt", a."createdAt") > :since
+        ORDER BY au."createdAt" LIMIT 1`,
+      {
+        replacements: { since: new Date(now.getTime() - TG_FRESH_DAYS * 24 * HOUR_MS) },
+        type: QueryTypes.SELECT,
+      },
+    );
+    if (!r) return false;
+    try {
+      const ok = await this.postToTelegram(r.id, now);
+      if (ok) {
+        await this.set(K.tgError, null);
+        this.logger.log(`Audio kanalga qayta yuborildi (${r.id})`);
+      }
+      return ok;
+    } catch (err: any) {
+      await this.set(K.tgError, `${now.toISOString()}: ${String(err?.message ?? err).slice(0, 200)}`);
+      this.logger.warn(`Audio kanalga qayta yuborilmadi (${r.id}): ${err?.message}`);
+      return false;
+    }
   }
 
   /**
@@ -667,6 +707,7 @@ export class AudioService implements OnModuleInit, OnModuleDestroy {
       total: Number(counts[0]?.total ?? 0),
       minutes: Math.round(Number(counts[0]?.seconds ?? 0) / 60),
       running: this.running,
+      telegramError: await this.get(K.tgError),
       lastTick: this.lastTick,
       nextCheckAt: this.nextCheckAt,
     };

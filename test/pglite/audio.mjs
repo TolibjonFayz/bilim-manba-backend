@@ -159,6 +159,13 @@ const ap = audioPosts();
 check("yangi maqola audiosi kanalga: sendAudio, sarlavha, davomiylik, 2 tugma", ap.length === 1 && ap[0].body.chat_id === "@kanal" && ap[0].body.audio === row.url && ap[0].body.performer === "Bilim Manba" && ap[0].body.title === "Maqola yangi" && ap[0].body.duration === row.seconds && ap[0].body.reply_markup.inline_keyboard[0].length >= 1 && /Audio versiya/.test(ap[0].body.caption), JSON.stringify(ap[0]?.body).slice(0, 300));
 check("bytes saqlandi (podkast uchun)", Number(row.bytes) === uploads.at(-1).size, `${row.bytes} vs ${uploads.at(-1).size}`);
 check("kanalga ikkinchi marta yuborilmaydi", (await audio.postToTelegram(C.id)) === false && audioPosts().length === 1);
+// Telegram xato bersa — keyingi tekshiruvda qayta yuboriladi
+await db.query(`UPDATE article_audio SET "tgPostedAt" = NULL WHERE "articleId" = $1`, [C.id]);
+const origCall = tgs.call; tgs.call = async () => { throw new Error("Telegram 502"); };
+check("qayta yuborish: Telegram xatosi → false, xato saqlandi", (await audio.retryTelegram()) === false && /Telegram 502/.test((await audio.status()).telegramError));
+tgs.call = origCall;
+check("qayta yuborish: Telegram tuzalgach — yuborildi, xato tozalandi", (await audio.retryTelegram()) === true && audioPosts().length === 2 && !(await audio.status()).telegramError);
+check("qayta yuborish: endi yuboriladigan yo'q", (await audio.retryTelegram()) === false && audioPosts().length === 2);
 check("TTS'ga ketgan matn: sarlavha bor, Manbalar yo'q", calls.some((c) => c.body.contents?.[0].parts[0].text.startsWith("Maqola yangi.")) && !calls.some((c) => /Manbalar/.test(JSON.stringify(c.body))));
 const bySlug = await articles.findBySlug("yangi");
 check("maqola sahifasida audio {url, seconds}", bySlug.audio?.url === row.url && bySlug.audio.seconds === row.seconds, JSON.stringify(bySlug?.audio));
@@ -167,7 +174,7 @@ calls.length = 0;
 await audio.tick();
 const aRow = (await db.query(`SELECT seconds FROM article_audio WHERE "articleId" = $1`, [A.id])).rows[0];
 check("keyingisi — eng ko'p o'qilgan; uzun matn bir necha bo'lakda", !!aRow && calls.length >= 2, `${calls.length} so'rov`);
-check("eski (10 kunlik) maqola audiosi kanalga chiqmaydi", audioPosts().length === 1);
+check("eski (10 kunlik) maqola audiosi kanalga chiqmaydi", audioPosts().length === 2);
 check("yangi maqola kunlik limitga kirmadi; eskilar: 2/2", (await audio.tick()) === "done" && (await audio.status()).today === 2, String((await audio.status()).today));
 // Limit to'lgan kun: yana bitta eski va bitta YANGI maqola chiqdi
 const D = await mk("eski2", 5);
