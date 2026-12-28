@@ -159,6 +159,15 @@ await db.query(`UPDATE articles SET status = 'draft' WHERE id = $1`, [tt.id]);
 // 5) Admin: ro'yxat, olib tashlash, qaytarish, fan/sinf, qo'shish
 const { AdminController } = require(BE + "dist/admin/admin.controller");
 const ctrl = app.get(AdminController);
+await school.setJson("school_queue", [{ title: "Eski", topic: "Old topic", subject: "Tarix", grade: 7 }, { title: "Kushon davlati", topic: "Kushan Empire", subject: "Tarix", grade: 6 }, { title: "Uch", topic: "Third", subject: "Fizika", grade: 7 }]);
+let qv = await ctrl.schoolQueue();
+check("admin navbat: darslikdan olingani belgilanadi", qv.length === 3 && !qv[0].fromBook && qv[1].fromBook === true);
+qv = await ctrl.schoolQueueAction({ action: "first", topic: "Kushan Empire" });
+check("admin navbat: birinchi qilish", qv.map((t) => t.title).join() === "Kushon davlati,Eski,Uch");
+qv = await ctrl.schoolQueueAction({ action: "remove", topic: "Old topic" });
+check("admin navbat: o'chirildi va AI qayta taklif qilmaydi", qv.map((t) => t.title).join() === "Kushon davlati,Uch" && (await school.getJson("school_used", [])).includes("old topic"));
+const bad = async (b) => { try { await ctrl.schoolQueueAction(b); return 0; } catch (e) { return e.getStatus(); } };
+check("admin navbat: noto'g'ri amal 400, yo'q mavzu 404", (await bad({ action: "x" })) === 400 && (await bad({ action: "first", topic: "yo'q" })) === 404 && (await bad(undefined)) === 400);
 let al = await ctrl.schoolList();
 check("admin ro'yxati: qoralama ham, hidden=false", al.length === 2 && al.every((r) => r.hidden === false) && al.some((r) => r.status === "draft"), JSON.stringify(al.map((r) => [r.slug, r.status, r.hidden])));
 await ctrl.schoolSave(String(a1.id), { hidden: true });

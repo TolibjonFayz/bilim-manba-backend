@@ -298,6 +298,17 @@ export class AdminController {
     return this.school.adminList();
   }
 
+  // Seshanba/payshanba maqolalari uchun mavzular navbati
+  @Get('school/queue')
+  schoolQueue() {
+    return this.school.queueView();
+  }
+
+  @Post('school/queue')
+  schoolQueueAction(@Body() body: { action?: string; topic?: string }) {
+    return this.school.queueAction(body?.action, body?.topic);
+  }
+
   @Put('school/:articleId')
   schoolSave(
     @Param('articleId') articleId: string,

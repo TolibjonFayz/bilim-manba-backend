@@ -389,6 +389,39 @@ export class SchoolService {
     return Array.isArray(v) ? (v as SchoolTopic[]) : [];
   }
 
+  /** Admin: navbat; fromBook — mavzu darslik ro'yxatidan */
+  async queueView() {
+    return (await this.queue()).map((t) => ({
+      ...t,
+      fromBook: Boolean(syllabusTopicName(t.subject, t.grade, t.title)),
+    }));
+  }
+
+  /** Admin: mavzuni birinchi qilish, o'chirish (AI qayta taklif qilmaydi) yoki to'ldirish */
+  async queueAction(action: unknown, topic?: unknown) {
+    if (action === 'refill') {
+      const added = await this.refill();
+      if (!added.length)
+        throw new BadRequestException(
+          "AI yangi mavzu bermadi. Birozdan keyin qayta urinib ko'ring.",
+        );
+      return this.queueView();
+    }
+    if (action !== 'first' && action !== 'remove')
+      throw new BadRequestException("Noma'lum amal");
+    const list = await this.queue();
+    const item = list.find((t) => t.topic === topic);
+    if (!item) throw new NotFoundException('Mavzu navbatda topilmadi');
+    const rest = list.filter((t) => t !== item);
+    await this.setJson(QUEUE_KEY, action === 'first' ? [item, ...rest] : rest);
+    if (action === 'remove') {
+      const used = await this.getJson<string[]>(USED_KEY, []);
+      used.push(item.topic.toLowerCase());
+      await this.setJson(USED_KEY, used.slice(-1000));
+    }
+    return this.queueView();
+  }
+
   /**
    * Navbatdagi maktab mavzusi (olib tashlanadi va "ishlatilgan"ga yoziladi).
    * Navbat bo'sh bo'lsa — AI maktab dasturidan yangi mavzular taklif qiladi.
