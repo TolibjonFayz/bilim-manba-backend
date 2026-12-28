@@ -75,6 +75,10 @@ export class DataMigrationsService implements OnModuleInit {
     await this.sequelize.query(
       'ALTER TABLE school_articles ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT false',
     );
+    // Maqola qaysi darslik mavzusi uchun yozilgan (school/syllabus.ts dagi nom)
+    await this.sequelize.query(
+      'ALTER TABLE school_articles ADD COLUMN IF NOT EXISTS "syllabusTopic" VARCHAR(200)',
+    );
     // Maqolalar seriyasi (SeriesService): bir maqola — ko'pi bilan bitta seriyada
     await this.sequelize.query(
       `CREATE TABLE IF NOT EXISTS series (

@@ -10,6 +10,7 @@ import { InjectConnection } from '@nestjs/sequelize';
 import { QueryTypes } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { createLlm, Llm } from '../drafts/llm';
+import { findSyllabus, syllabusTopicName } from './syllabus';
 
 /** Maktab navbatidagi mavzu: Wikipedia nomi + o'zbekcha nom, fan (bo'lim) va sinf */
 export interface SchoolTopic {
@@ -217,17 +218,87 @@ export class SchoolService {
     }
   }
 
-  async mark(articleId: number, subject: string, grade: number | null) {
+  /** topicTitle — navbatdagi mavzu nomi; darslikda bo'lsa, maqola shu mavzuga ulanadi */
+  async mark(
+    articleId: number,
+    subject: string,
+    grade: number | null,
+    topicTitle?: string | null,
+  ) {
+    const s = normalizeSubject(clean(subject, 60)) || 'Umumiy';
     await this.exec(
-      `INSERT INTO school_articles ("articleId", subject, grade, "createdAt")
-       VALUES (:id, :subject, :grade, now())
-       ON CONFLICT ("articleId") DO UPDATE SET subject = EXCLUDED.subject, grade = EXCLUDED.grade`,
+      `INSERT INTO school_articles ("articleId", subject, grade, "syllabusTopic", "createdAt")
+       VALUES (:id, :subject, :grade, :topic, now())
+       ON CONFLICT ("articleId") DO UPDATE SET subject = EXCLUDED.subject, grade = EXCLUDED.grade,
+         "syllabusTopic" = COALESCE(EXCLUDED."syllabusTopic", school_articles."syllabusTopic")`,
       {
         id: articleId,
-        subject: normalizeSubject(clean(subject, 60)) || 'Umumiy',
+        subject: s,
         grade,
+        topic: syllabusTopicName(s, grade, topicTitle),
       },
     );
+  }
+
+  /**
+   * Darslik mavzulari ro'yxati (bo'lim → mavzular). Mavzu bo'yicha chop etilgan
+   * maqola bo'lsa — slug bilan. Ro'yxati yo'q sinf-fan — null.
+   */
+  async syllabus(subject: string, grade: number | null) {
+    const src = findSyllabus(normalizeSubject(subject), grade);
+    if (!src) return null;
+    const slugs = src.chapters.flatMap((c) =>
+      c.topics.flatMap((t) => (t.slug ? [t.slug] : [])),
+    );
+    const [live, linked] = await Promise.all([
+      this.q<{ slug: string }>(
+        `SELECT slug FROM articles WHERE status = 'published' AND slug IN (:slugs)`,
+        { slugs: slugs.length ? slugs : [''] },
+      ),
+      this.q<{ slug: string; topic: string }>(
+        `SELECT a.slug, s."syllabusTopic" AS topic FROM school_articles s
+           JOIN articles a ON a.id = s."articleId"
+          WHERE s.subject = :subject AND s.grade = :grade AND NOT s.hidden
+            AND s."syllabusTopic" IS NOT NULL AND a.status = 'published'
+          ORDER BY a."createdAt"`,
+        { subject: src.subject, grade: src.grade },
+      ),
+    ]);
+    const liveSet = new Set(live.map((r) => r.slug));
+    const byTopic = new Map(linked.map((r) => [r.topic, r.slug]));
+    return {
+      subject: src.subject,
+      grade: src.grade,
+      year: src.year,
+      partial: Boolean(src.partial),
+      chapters: src.chapters.map((c) => ({
+        title: c.title,
+        topics: c.topics.map((t) => ({
+          title: t.t,
+          slug:
+            byTopic.get(t.t) ??
+            (t.slug && liveSet.has(t.slug) ? t.slug : null),
+        })),
+      })),
+    };
+  }
+
+  /** Darslikdagi, saytda hali maqolasi yo'q mavzular (AI navbati uchun) */
+  private async missingTopics(subject: string, grade: number, max = 15) {
+    const src = findSyllabus(subject, grade);
+    const view = src && (await this.syllabus(subject, grade));
+    if (!src || !view) return [];
+    const skip = new Set(
+      src.chapters.flatMap((c) => c.topics.filter((t) => t.skip).map((t) => t.t)),
+    );
+    // Har bobdan navbat bilan: ro'yxat faqat birinchi bobdan iborat bo'lib qolmasin
+    const per = view.chapters.map((c) =>
+      c.topics.filter((t) => !t.slug && !skip.has(t.title)).map((t) => t.title),
+    );
+    const out: string[] = [];
+    for (let i = 0; out.length < max && per.some((l) => l.length > i); i++)
+      for (const l of per) if (l[i] && out.length < max) out.push(l[i]);
+    return out;
   }
 
   /**
@@ -378,11 +449,14 @@ export class SchoolService {
     const subjects = [
       ...new Set([...SCHOOL_SUBJECTS, ...categories.map((c) => c.name)]),
     ];
+    const missing = await Promise.all(
+      focus.map((f) => this.missingTopics(f.subject, f.grade)),
+    );
     const focusText = focus.length
       ? `\nENG AVVALO (ro'yxat boshida) shu sinf-fanlar uchun mavzular ber — o'quvchilar ularni Google'da ko'p qidiryapti, saytda esa maqola kam. Har biriga 2–3 ta, aynan o'sha sinf darsligidagi mavzular (subject va grade aynan shunday bo'lsin):\n${focus
           .map(
-            (f) =>
-              `- ${f.grade}-sinf ${f.subject} (qidiruvda ${f.impressions} marta ko'rindi, saytda ${f.have} ta maqola)`,
+            (f, i) =>
+              `- ${f.grade}-sinf ${f.subject} (qidiruvda ${f.impressions} marta ko'rindi, saytda ${f.have} ta maqola)${missing[i].length ? `. FAQAT shu darslik mavzularidan tanla, title'ni AYNAN ko'chir: ${missing[i].join(' | ')}` : ''}`,
           )
           .join('\n')}\nQolganlari — boshqa fan va sinflar, aralash.\n`
       : '';

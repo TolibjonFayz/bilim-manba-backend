@@ -1,4 +1,4 @@
-import { Controller, Get, Module } from '@nestjs/common';
+import { Controller, Get, Module, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { SchoolService } from './school.service';
 
@@ -12,6 +12,17 @@ export class SchoolController {
   @Get('all')
   findAll() {
     return this.school.listPublic();
+  }
+
+  @ApiOperation({ summary: "Darslik mavzulari ro'yxati (fan + sinf); yo'q bo'lsa — syllabus: null" })
+  @Get('syllabus')
+  async syllabus(@Query('subject') subject?: string, @Query('grade') grade?: string) {
+    return {
+      syllabus: await this.school.syllabus(
+        String(subject ?? '').slice(0, 60),
+        Number(grade) || null,
+      ),
+    };
   }
 }
 

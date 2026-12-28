@@ -123,6 +123,28 @@ check("talab: prompt avvalo shu sinf-fanlarni so'raydi", /ENG AVVALO/.test(promp
 check("talab: 'Informatika' bo'lim bo'lmasa ham maktab fani sifatida qabul qilinadi", qd.length === 1 && qd[0].subject === "Informatika");
 const qq = await school.queue();
 check("talab: yangilari boshida, eski navbat saqlanadi", qq[0].topic === "Algorithm" && qq[1].topic === "Old topic" && qq.length === 2, JSON.stringify(qq));
+
+// 4b2) Darslik mavzulari ro'yxati
+const { SYLLABUS, topicKey } = require(BE + "dist/school/syllabus");
+const names = SYLLABUS.map((s) => s.chapters.flatMap((c) => c.topics.map((t) => topicKey(t.t))));
+check("darslik: har ro'yxatda takror mavzu yo'q", names.every((l) => new Set(l).size === l.length));
+check("darslik: ro'yxati yo'q sinf → null", (await school.syllabus("Tarix", 11)) === null && (await school.syllabus("", null)) === null);
+const slugT = "buyuk-ipak-yoli-tarixi-va-ahamiyati-qadimgi-savdo-tarmoqlari";
+const find = (s, t) => s.chapters.flatMap((c) => c.topics).find((x) => x.title === t);
+check("darslik: maqolasi yo'q mavzu havolasiz", find(await school.syllabus("Tarix", 6), "Buyuk ipak yo'li").slug === null);
+const ipak = await mk(slugT);
+check("darslik: chop etilgan maqola havola bo'ladi", find(await school.syllabus("Tarix", 6), "Buyuk ipak yo'li").slug === slugT);
+const kushon = await mk("kushonlar"), kd = await mk("xorazm-q", "draft");
+await school.mark(kushon.id, "Tarix", 6, "Kushon  davlati");
+await school.mark(kd.id, "Tarix", 6, "Qadimgi Xorazm");
+await school.mark(kushon.id, "Tarix", 6);
+const st = await school.syllabus("Tarix", 6);
+check("darslik: AI yozgan maqola mavzusiga ulanadi, qoralama ulanmaydi", find(st, "Kushon davlati").slug === "kushonlar" && find(st, "Qadimgi Xorazm").slug === null);
+school.demandProvider = async () => [{ query: "6 sinf tarix mavzulari", impressions: 300 }];
+await school.refill(5);
+const pr = prompts.at(-1).sys;
+check("darslik: AI faqat maqolasi yo'q darslik mavzularidan tanlaydi", /FAQAT shu darslik mavzularidan/.test(pr) && pr.includes("Nil vodiysi va uning aholisi") && !pr.includes("Kushon davlati |") && !pr.includes("Buyuk ipak yo'li |") && !pr.includes("Zardushtiylik"));
+for (const x of [ipak, kushon, kd]) { await db.query(`DELETE FROM school_articles WHERE "articleId" = $1`, [x.id]); await db.query(`UPDATE articles SET status = 'draft' WHERE id = $1`, [x.id]); }
 school.demandProvider = undefined;
 
 // 4c) Sarlavhasida "N-sinf FAN" bor, belgilanmagan maqolalar
