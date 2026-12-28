@@ -10,7 +10,13 @@ import { InjectConnection } from '@nestjs/sequelize';
 import { QueryTypes } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { createLlm, Llm } from '../drafts/llm';
-import { findSyllabus, syllabusTopicName } from './syllabus';
+import {
+  findSyllabus,
+  sourceKey,
+  syllabusTopicName,
+  TOPIC_SOURCES,
+  wikiLink,
+} from './syllabus';
 
 /** Maktab navbatidagi mavzu: Wikipedia nomi + o'zbekcha nom, fan (bo'lim) va sinf */
 export interface SchoolTopic {
@@ -463,15 +469,64 @@ export class SchoolService {
     return schoolDemand(rows)
       .filter((d) => d.impressions >= 5)
       .map((d) => ({ ...d, have: have(d.subject, d.grade) }))
-      .filter((d) => d.have < 8)
+      .filter((d) => d.have < 8 || findSyllabus(d.subject, d.grade))
       .slice(0, 8);
   }
 
-  /** AI maktab dasturidan saytda hali yo'q mavzular ro'yxatini tuzadi */
+  /**
+   * AI'siz: talab bor sinf-fanlarning darslik mavzulari (maqolasi yo'q va
+   * ishlatilmaganlari), sinf-fanlar navbatma-navbat — bir fan ketma-ket kelmasin.
+   */
+  private async bookTopics(
+    focus: SchoolDemand[],
+    count: number,
+  ): Promise<SchoolTopic[]> {
+    const used = new Set(
+      (await this.getJson<string[]>(USED_KEY, [])).map(sourceKey),
+    );
+    const lists: SchoolTopic[][] = [];
+    for (const f of focus) {
+      const missing = new Set(
+        await this.missingTopics(f.subject, f.grade, Infinity),
+      );
+      lists.push(
+        (TOPIC_SOURCES[`${f.subject}|${f.grade}`] ?? [])
+          .filter(([t, src]) => missing.has(t) && !used.has(sourceKey(src)))
+          .map(([title, src]) => ({
+            title,
+            topic: wikiLink(src),
+            subject: f.subject,
+            grade: f.grade,
+          })),
+      );
+    }
+    const out: SchoolTopic[] = [];
+    for (let i = 0; out.length < count && lists.some((l) => l.length > i); i++)
+      for (const l of lists) if (l[i] && out.length < count) out.push(l[i]);
+    return out;
+  }
+
+  /** Yangilari boshida, navbatdagi eskilari keyin (takrorlanmasdan) */
+  private async prepend(list: SchoolTopic[]) {
+    const old = await this.queue();
+    const keys = new Set(list.map((t) => sourceKey(t.topic)));
+    await this.setJson(QUEUE_KEY, [
+      ...list,
+      ...old.filter((t) => !keys.has(sourceKey(t.topic))),
+    ]);
+  }
+
+  /** Saytda hali yo'q maktab mavzulari: avval darslikdan (AI'siz), tugasa — AI */
   async refill(count = REFILL): Promise<SchoolTopic[]> {
+    const focus = await this.demandFocus();
+    const book = await this.bookTopics(focus, count);
+    if (book.length) {
+      await this.prepend(book);
+      this.logger.log(`Maktab navbati: darslikdan ${book.length} ta mavzu`);
+      return book;
+    }
     const llm = this.getLlm();
     if (!llm) return [];
-    const focus = await this.demandFocus();
     const [categories, existing, used] = await Promise.all([
       this.q<{ name: string }>('SELECT name FROM categories ORDER BY id'),
       this.q<{ title: string }>(
@@ -533,13 +588,7 @@ Javob faqat JSON: {"topics": [{"title": "...", "topic": "...", "subject": "...",
       this.logger.warn(`Maktab mavzulari tuzilmadi: ${err?.message}`);
       return [];
     }
-    // Yangilari boshida, navbatdagi eskilari keyin (takrorlanmasdan)
-    const old = await this.queue();
-    const keys = new Set(list.map((t) => t.topic.toLowerCase()));
-    await this.setJson(QUEUE_KEY, [
-      ...list,
-      ...old.filter((t) => !keys.has(t.topic.toLowerCase())),
-    ]);
+    await this.prepend(list);
     this.logger.log(
       `Maktab navbati to'ldirildi: ${list.length} ta mavzu${focus.length ? ` (qidiruv talabi: ${focus.map((f) => `${f.grade}-${f.subject}`).join(', ')})` : ''}`,
     );

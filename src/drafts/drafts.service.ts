@@ -535,12 +535,11 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
 
   /** Bir marta (2026-12-28): navbat boshiga haqiqiy darslik mavzulari (school/syllabus.ts) */
   async schoolSyllabusOnce() {
-    const key = 'once_school_syllabus_v1';
+    const key = 'once_school_syllabus_v2';
     try {
       if (await this.getSetting(key)) return;
-      if (!this.getLlm()) return;
       const list = await this.school.refill(16);
-      // AI javob bermagan bo'lsa — keyingi ishga tushishda yana urinadi
+      // Qidiruv ma'lumoti kelmagan yoki AI javob bermagan bo'lsa — keyingi ishga tushishda yana urinadi
       if (list.length) await this.setSetting(key, new Date().toISOString());
       this.logger.log(`Darslik mavzulari navbatga: ${list.length} ta`);
     } catch (err: any) {

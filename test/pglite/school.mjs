@@ -113,13 +113,13 @@ check("eski bo'lim nomi 'Kompyuter fanlari' → Informatika", (await db.query(`S
 school.demandProvider = async () => [{ query: "10 sinf informatika", impressions: 300 }];
 check("talab: 10-Informatika uchun maqola soni hisoblanadi", (await school.demandFocus())[0].have === 1);
 await school.mark(a1.id, "Biologiya", 6);
-school.demandProvider = async () => [{ query: "10 sinf informatika", impressions: 300 }, { query: "8 sinf biologiya mavzulari", impressions: 90 }, { query: "kam", impressions: 1 }];
+school.demandProvider = async () => [{ query: "11 sinf informatika", impressions: 300 }, { query: "10 sinf biologiya mavzulari", impressions: 90 }, { query: "kam", impressions: 1 }];
 const focus = await school.demandFocus();
-check("talab: saytdagi maqolalar soni bilan (10-Informatika: hozir 0 ta)", focus[0].subject === "Informatika" && focus[0].grade === 10 && focus[0].have === 0 && focus.length === 2, JSON.stringify(focus));
+check("talab: saytdagi maqolalar soni bilan (11-Informatika: hozir 0 ta)", focus[0].subject === "Informatika" && focus[0].grade === 11 && focus[0].have === 0 && focus.length === 2, JSON.stringify(focus));
 await school.setJson("school_queue", [{ title: "Eski", topic: "Old topic", subject: "Tarix", grade: 7 }]);
-reply = { topics: [{ title: "Algoritmlar", topic: "Algorithm", subject: "Informatika", grade: 10 }] };
+reply = { topics: [{ title: "Algoritmlar", topic: "Algorithm", subject: "Informatika", grade: 11 }] };
 const qd = await school.refill(5);
-check("talab: prompt avvalo shu sinf-fanlarni so'raydi", /ENG AVVALO/.test(prompts.at(-1).sys) && prompts.at(-1).sys.includes("10-sinf Informatika (qidiruvda 300 marta") && prompts.at(-1).sys.includes("saytda 0 ta"));
+check("talab: prompt avvalo shu sinf-fanlarni so'raydi", /ENG AVVALO/.test(prompts.at(-1).sys) && prompts.at(-1).sys.includes("11-sinf Informatika (qidiruvda 300 marta") && prompts.at(-1).sys.includes("saytda 0 ta"));
 check("talab: 'Informatika' bo'lim bo'lmasa ham maktab fani sifatida qabul qilinadi", qd.length === 1 && qd[0].subject === "Informatika");
 const qq = await school.queue();
 check("talab: yangilari boshida, eski navbat saqlanadi", qq[0].topic === "Algorithm" && qq[1].topic === "Old topic" && qq.length === 2, JSON.stringify(qq));
@@ -141,9 +141,16 @@ await school.mark(kushon.id, "Tarix", 6);
 const st = await school.syllabus("Tarix", 6);
 check("darslik: AI yozgan maqola mavzusiga ulanadi, qoralama ulanmaydi", find(st, "Kushon davlati").slug === "kushonlar" && find(st, "Qadimgi Xorazm").slug === null);
 school.demandProvider = async () => [{ query: "6 sinf tarix mavzulari", impressions: 300 }];
-await school.refill(5);
-const pr = prompts.at(-1).sys;
-check("darslik: AI faqat maqolasi yo'q darslik mavzularidan tanlaydi", /FAQAT shu darslik mavzularidan/.test(pr) && pr.includes("Nil vodiysi va uning aholisi") && !pr.includes("Kushon davlati |") && !pr.includes("Buyuk ipak yo'li |") && !pr.includes("Zardushtiylik"));
+const { TOPIC_SOURCES, sourceKey } = require(BE + "dist/school/syllabus");
+check("darslik: har manba ro'yxatdagi mavzuga tegishli", Object.entries(TOPIC_SOURCES).every(([k, l]) => { const [s, g] = k.split("|"); const ts = SYLLABUS.find((x) => x.subject === s && x.grade === +g).chapters.flatMap((c) => c.topics); return l.every(([t]) => ts.some((x) => x.t === t && !x.skip && !x.slug)); }));
+await school.setJson("school_queue", [{ title: "Eski Bobil", topic: "Babylonia", subject: "Tarix", grade: 7 }, { title: "Boshqa", topic: "Old topic 2", subject: "Tarix", grade: 7 }]);
+await school.setJson("school_used", ["athenian democracy"]);
+school.demandProvider = async () => [{ query: "6 sinf tarix mavzulari", impressions: 300 }, { query: "9 sinf fizika", impressions: 50 }];
+const n0 = prompts.length, bk = await school.refill(5), bq = await school.queue();
+check("darslik: navbat AI'siz to'ladi, fanlar navbatma-navbat", prompts.length === n0 && bk.length === 5 && bk.map((t) => t.subject).join() === "Tarix,Fizika,Tarix,Fizika,Tarix", JSON.stringify(bk.map((t) => t.title)));
+check("darslik: maqolasi bor va ishlatilgan mavzu olinmaydi", !bk.some((t) => t.title === "Kushon davlati" || t.title === "Afinada demokratiya"));
+check("darslik: navbatdagi bir xil manba takrorlanmaydi", bq.filter((t) => sourceKey(t.topic) === "babylonia").length === 1 && bq.at(-1).title === "Boshqa" && bq.length === 6, JSON.stringify(bq.map((t) => t.title)));
+check("darslik: navbatdagi mavzu to'liq havola bilan", (await school.nextTopic()).topic === "https://en.wikipedia.org/wiki/Babylonia");
 for (const x of [ipak, kushon, kd]) { await db.query(`DELETE FROM school_articles WHERE "articleId" = $1`, [x.id]); await db.query(`UPDATE articles SET status = 'draft' WHERE id = $1`, [x.id]); }
 school.demandProvider = undefined;
 

@@ -495,3 +495,131 @@ export const syllabusTopicName = (
       .find((x) => topicKey(x.t) === k)?.t ?? null
   );
 };
+
+/**
+ * Mavzu → inglizcha Wikipedia maqolasi (2026-12-28 da hammasi borligi tekshirilgan).
+ * Tartib — yozilish navbati. Shu xarita tufayli navbat AI'siz to'ladi.
+ */
+export const TOPIC_SOURCES: Record<string, [string, string][]> = {
+  "Tarix|6": [
+    ["Kushon davlati", "Kushan Empire"],
+    ["Bobil podsholigi", "Babylonia"],
+    ["Qadimgi Hindistondagi ilk sivilizatsiya", "Indus Valley Civilisation"],
+    ["Afinada demokratiya", "Athenian democracy"],
+    ["Rim respublikasi", "Roman Republic"],
+    ["Eneolit va bronza davri", "Bronze Age"],
+    ["Nil vodiysi va uning aholisi", "Nile"],
+    ["Yunon koloniyalari", "Greek colonisation"],
+    ["Yunon-fors urushlari va Makedoniyaning kuchayishi", "Greco-Persian Wars"],
+    ["Qadimgi Xorazm", "Khwarazm"],
+    ["Ahamoniylar davlati", "Achaemenid Empire"],
+    ["Salavkiylar davlati va Yunon-Baqtriya", "Greco-Bactrian Kingdom"],
+    ["G'arbiy Rim imperiyasining halokati", "Fall of the Western Roman Empire"],
+    ["Qadimgi Yunoniston olimlari va mutafakkirlari", "Ancient Greek philosophy"],
+  ],
+  "Geografiya|7": [
+    ["Yerning iqlim mintaqalari", "Climate classification"],
+    ["Geografik koordinatalar", "Geographic coordinate system"],
+    ["Masshtab", "Scale (map)"],
+    ["Okean suvining xususiyatlari", "Seawater"],
+    ["Afrikaning iqlimi", "Climate of Africa"],
+    ["Afrikaning geografik o'rni va o'rganilishi", "Geography of Africa"],
+    ["Antarktidaning iqlimi va organik dunyosi", "Climate of Antarctica"],
+    ["Antarktidaning geografik o'rni, o'rganilishi va relyefi", "Antarctica"],
+    ["Tinch okean", "Pacific Ocean"],
+    ["Atlantika okeani", "Atlantic Ocean"],
+    ["Hind okeani", "Indian Ocean"],
+    ["Okeaniya", "Oceania"],
+    ["Janubiy Amerikaning geografik o'rni, o'rganilishi va relyefi", "Geography of South America"],
+    ["Shimoliy Amerikaning geografik o'rni, o'rganilishi va relyefi", "Geography of North America"],
+    ["Yevrosiyoning geografik o'rni va o'rganilishi", "Eurasia"],
+  ],
+  "Informatika|10": [
+    ["Ma'lumotlar bazasi va fayl tushunchasi", "Database"],
+    ["Ekspert tizimlar", "Expert system"],
+    ["Kompyuter tarmoqlari", "Computer network"],
+    ["Kompyuter grafikasini yaratish", "Computer graphics"],
+    ["Elektron jadvallar", "Spreadsheet"],
+    ["Raqamli tengsizlik", "Digital divide"],
+    ["Loyiha boshqaruvi", "Project management"],
+    ["Kompyuter animatsiyasi", "Computer animation"],
+    ["Veb uchun dasturlash", "Web development"],
+    ["Tizimdan foydalanish sikli", "Systems development life cycle"],
+    ["Audio va videofaylni tahrirlash", "Video editing"],
+    ["Apparat va dasturiy ta'minot", "Computer hardware"],
+  ],
+  "Informatika|7": [
+    ["Elektron jadvallardan maqsadli foydalanish", "Microsoft Excel"],
+    ["Multimediadan maqsadli foydalanish", "Multimedia"],
+    ["Matnli hujjatlardan maqsadli foydalanish", "Word processor"],
+  ],
+  "Biologiya|7": [
+    ["Bakteriyalar, protoktistalar va zamburug'lar", "Bacteria"],
+    ["To'qimalar", "Tissue (biology)"],
+    ["Gulli o'simliklarning vegetativ organlari: ildiz", "Root"],
+    ["Umurtqasiz hayvonlarning xilma-xilligi", "Invertebrate"],
+    ["O'simliklarning generativ organlari: gul", "Flower"],
+    ["Baliqlar, amfibiyalar va reptiliyalar", "Vertebrate"],
+    ["Odamning ovqat hazm qilish sistemasi", "Human digestive system"],
+    ["Sporali o'simliklar", "Fern"],
+    ["Urug'li o'simliklar", "Seed plant"],
+  ],
+  "Biologiya|8": [
+    ["Yurakning tuzilishi", "Heart"],
+    ["Skeletning tuzilishi va funksiyasi", "Human skeleton"],
+    ["Vitaminlar", "Vitamin"],
+    ["Eritrotsitlar", "Red blood cell"],
+    ["Shartli va shartsiz reflekslar", "Reflex"],
+    ["Ko'rish organlari", "Human eye"],
+    ["O'pkada gazlar almashinuvi", "Gas exchange"],
+    ["Terining tuzilishi va funksiyasi", "Human skin"],
+    ["Muskullar", "Muscle"],
+    ["Qalqonsimon bez", "Thyroid"],
+    ["Oshqozonosti bezi", "Pancreas"],
+    ["Orqa miya", "Spinal cord"],
+    ["Eshitish organlari va gigiyenasi", "Ear"],
+    ["Siydik ajratish organlari", "Kidney"],
+  ],
+  "Fizika|9": [
+    ["Ideal gaz", "Ideal gas"],
+    ["Termodinamikaning birinchi qonuni", "First law of thermodynamics"],
+    ["Ichki yonuv dvigatellari", "Internal combustion engine"],
+    ["Ho'llash va kapillyar hodisalar", "Capillary action"],
+    ["Yorug'likning qaytish va sinish qonunlari", "Refraction"],
+    ["Modda tuzilishining molekulyar-kinetik nazariyasi", "Kinetic theory of gases"],
+    ["Termodinamikaning ikkinchi qonuni", "Second law of thermodynamics"],
+    ["Suyuqlikning xossalari va sirt taranglik", "Surface tension"],
+    ["Kristall va amorf jismlar", "Crystal"],
+    ["To'la ichki qaytish", "Total internal reflection"],
+    ["Linzalar va yupqa linzada tasvir yasash", "Lens"],
+    ["Yorug'lik tezligi", "Speed of light"],
+    ["Temperatura", "Temperature"],
+    ["Ichki energiya", "Internal energy"],
+  ],
+  "Matematika|5": [
+    ["Foiz tushunchasi", "Percentage"],
+    ["Kasrlarni ko'paytirish", "Fraction"],
+    ["Uchburchakning turlari", "Triangle"],
+    ["O'rtacha qiymatni topish", "Arithmetic mean"],
+    ["Nisbat tushunchasi", "Ratio"],
+    ["10 milliongacha natural sonlar", "Natural number"],
+    ["Parallelogramm, romb va trapetsiyaning xossalari", "Parallelogram"],
+    ["Amallar tartibi: qavsli va qavssiz ifodalar", "Order of operations"],
+    ["Fazoviy jismlarning hajmi", "Volume"],
+  ],
+};
+
+export const wikiLink = (title: string) =>
+  `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`;
+
+/** Havola va oddiy nom bitta mavzu ekanini solishtirish uchun */
+export const sourceKey = (topic: string) => {
+  const m = /wikipedia\.org\/wiki\/([^?#]+)/i.exec(topic);
+  let t = m ? m[1] : topic;
+  try {
+    t = decodeURIComponent(t);
+  } catch {
+    /* noto'g'ri % — o'zicha qoladi */
+  }
+  return t.replace(/_/g, ' ').trim().toLowerCase();
+};
