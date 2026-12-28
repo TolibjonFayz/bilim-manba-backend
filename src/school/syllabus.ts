@@ -45,7 +45,7 @@ export const SYLLABUS: Syllabus[] = [
       ch(
         "Eng qadimgi tuzumdan sivilizatsiya sari",
         ["Qadimgi tarix va uning manbalari", 'tarixiy-manba-nima-otmish-sirlarini-ochuvchi-birlamchi-dalillar'],
-        'Eng qadimgi odamlar',
+        { skip: 'Eng qadimgi odamlar' },
         "Urug'chilik jamiyati",
         'Eneolit va bronza davri',
         "O'rta Osiyoda temir asriga o'tish",
