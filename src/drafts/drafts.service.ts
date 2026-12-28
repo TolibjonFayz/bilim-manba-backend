@@ -89,11 +89,11 @@ const SPORT_PUBLISH_HOUR = 20;
 /** Sport kunlari (ISO: 1 = dushanba … 7 = yakshanba) — shu kunlari kunlik maqola o'rnida sport */
 const SPORT_DEFAULT_DAYS = [2, 4, 6];
 /**
- * Maktab kunlari (seshanba, payshanba): kunlik maqola albatta maktab mavzusi.
+ * Maktab kunlari (seshanba, payshanba, yakshanba): kunlik maqola albatta maktab mavzusi.
  * 2026-12-28: AI seriyalari navbatni band qilib, maktab mavzulariga navbat
  * kelmay qolgan edi, Google kliklarining yarmidan ko'pi esa shulardan.
  */
-const SCHOOL_DEFAULT_DAYS = [2, 4];
+const SCHOOL_DEFAULT_DAYS = [2, 4, 7];
 /**
  * Kunlik maqola avtomatik chop etiladi (2026-12-10, admin so'rovi: "esimdan
  * chiqib qoladi"): Toshkent vaqti bilan shu oraliqda tasodifiy vaqtda.

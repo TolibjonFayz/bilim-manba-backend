@@ -298,7 +298,7 @@ export class AdminController {
     return this.school.adminList();
   }
 
-  // Seshanba/payshanba maqolalari uchun mavzular navbati
+  // Seshanba/payshanba/yakshanba maqolalari uchun mavzular navbati
   @Get('school/queue')
   schoolQueue() {
     return this.school.queueView();
