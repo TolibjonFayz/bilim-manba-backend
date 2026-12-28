@@ -42,7 +42,11 @@ import { AdminAlertService } from '../publishing/admin-alert.service';
 import { PublishingService } from '../publishing/publishing.service';
 import { DETEKTIV_HTML, DETEKTIV_SLUG } from './data/detektiv-qoylar';
 import { SeriesService } from '../series/series.service';
-import { SchoolService, schoolFromTitle } from '../school/school.service';
+import {
+  SchoolService,
+  schoolFromTitle,
+  SchoolTopic,
+} from '../school/school.service';
 import { FactCheckService } from './fact-check.service';
 import {
   DemandRow,
@@ -119,6 +123,10 @@ export const SPORT_START_TOPICS = [
 ];
 const TASHKENT_OFFSET_MS = 5 * 60 * 60 * 1000;
 const MAX_WAIT_MS = 6 * 60 * 60 * 1000;
+// Kunlik maqola yozilmasa (AI band, tarmoq, server qayta ishga tushdi) — o'sha
+// kuni bir soatdan keyin yana, jami ko'pi bilan 3 marta
+const RETRY_WAIT_MS = 60 * 60 * 1000;
+const MAX_ATTEMPTS = 3;
 
 const ALLOWED_TAGS = new Set([
   'h2',
@@ -193,6 +201,8 @@ interface SchoolMeta {
   subject: string | null;
   grade: number | null;
   title?: string;
+  /** Navbatdan olingan mavzu — maqola yozilmasa navbatga qaytariladi */
+  queued?: SchoolTopic;
 }
 
 const categoryQueries = (name?: string | null) =>
@@ -721,7 +731,7 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
     try {
       if (!force && (await this.getSetting('kino_daily')) === 'off')
         return 'skipped';
-      if (!force && (await this.getSetting('kino_last_run')) === today)
+      if (!force && !(await this.canAttempt('kino_last_run', now)))
         return 'skipped';
       // Kuniga bitta maqola: sport kuni kino yozilmaydi (navbat ertaga davom etadi)
       if (!force && (await this.todaysSlot(now)) !== 'kino') return 'skipped';
@@ -732,7 +742,7 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
       // maqolaning o'rnida yoziladi: runDailyIfDue → weeklyKinoDue).
       // Faqat admin tugmasi (force) bo'sh navbatda ham AI tanlagan filmni yozadi
       if (!topic && !force) return 'skipped';
-      await this.setSetting('kino_last_run', today);
+      const attempt = await this.beginAttempt('kino_last_run', now);
       try {
         // Navbatdagi filmni admin o'zi tanlagan — oldindan tekshiruv shart emas
         // (yozuvchi baribir qadriyatlar qoidasiga amal qiladi)
@@ -744,6 +754,7 @@ export class DraftsService implements OnModuleInit, OnModuleDestroy {
         if (publishNow) {
           if (topic) await this.removeKinoTopic(topic);
           await this.setSetting('kino_last_error', '');
+          await this.endAttempt('kino_last_run');
           const res = await this.publishing.publishWithResults(article.id);
           this.logger.log(`Kino maqolasi darhol chop etildi: ${article.slug}`);
           await this.alerts.send(
@@ -765,6 +776,7 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
         await this.publishing.refreshSchedule();
         if (topic) await this.removeKinoTopic(topic);
         await this.setSetting('kino_last_error', '');
+        await this.endAttempt('kino_last_run');
         const hhmm = new Date(at.getTime() + TASHKENT_OFFSET_MS)
           .toISOString()
           .slice(11, 16);
@@ -781,7 +793,7 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
           `${today}: ${topic ? `"${topic}" — ` : ''}${err?.message ?? 'xato'}`,
         );
         await this.alerts.draftFailed(
-          `Kino maqolasi: ${String(err?.message ?? 'xato')}`,
+          `Kino maqolasi: ${String(err?.message ?? 'xato')}${this.retryNote(attempt)}`,
           topic,
           true,
         );
@@ -1000,13 +1012,13 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
     try {
       if (!force && (await this.getSetting('sport_daily')) === 'off')
         return 'skipped';
-      if (!force && (await this.getSetting('sport_last_run')) === today)
+      if (!force && !(await this.canAttempt('sport_last_run', now)))
         return 'skipped';
       if (!force && (await this.todaysSlot(now)) !== 'sport') return 'skipped';
       const sport = await this.sportCategory();
       if (!sport) return 'skipped';
       const topic = (await this.getSportQueue())[0];
-      await this.setSetting('sport_last_run', today);
+      const attempt = await this.beginAttempt('sport_last_run', now);
       try {
         const article = await this.generate(
           topic
@@ -1020,6 +1032,7 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
         await this.publishing.refreshSchedule();
         if (topic) await this.removeSportTopic(topic);
         await this.setSetting('sport_last_error', '');
+        await this.endAttempt('sport_last_run');
         const hhmm = new Date(at.getTime() + TASHKENT_OFFSET_MS)
           .toISOString()
           .slice(11, 16);
@@ -1036,7 +1049,7 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
           `${today}: ${topic ? `"${topic}" — ` : ''}${err?.message ?? 'xato'}`,
         );
         await this.alerts.draftFailed(
-          `Sport maqolasi: ${String(err?.message ?? 'xato')}`,
+          `Sport maqolasi: ${String(err?.message ?? 'xato')}${this.retryNote(attempt)}`,
           topic,
           true,
         );
@@ -1101,10 +1114,21 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
       let main: WikiSource;
       try {
         main = await findSource(t.topic, mainChars);
-      } catch {
-        continue;
+      } catch (err) {
+        // Maqola yo'q — keyingi mavzu; tarmoq uzilgan bo'lsa mavzu yo'qolmasin
+        if (err instanceof WikiNotFoundError) continue;
+        await this.school.giveBack(t);
+        throw new ServiceUnavailableException(
+          `Wikipedia bilan aloqa yo'q — "${t.title}" navbatga qaytarildi`,
+        );
       }
-      const verdict = await this.checkTopic(main, llm);
+      let verdict: Awaited<ReturnType<typeof this.checkTopic>>;
+      try {
+        verdict = await this.checkTopic(main, llm);
+      } catch (err) {
+        await this.school.giveBack(t);
+        throw err;
+      }
       if (!verdict.ok) continue;
       const cat = categories.find(
         (c) => c.name.toLowerCase() === t.subject.toLowerCase(),
@@ -1113,7 +1137,12 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
       return {
         main,
         categoryId: cat?.id,
-        school: { subject: t.subject, grade: t.grade, title: t.title },
+        school: {
+          subject: t.subject,
+          grade: t.grade,
+          title: t.title,
+          queued: t,
+        },
       };
     }
     throw new NoSchoolTopicError(
@@ -1698,6 +1727,21 @@ Javob faqat JSON: {"numbers": [n, ...]}`,
     /** Admin tanlagan mavzu (kino navbati) — oldindan qadriyat tekshiruvisiz */
     skipCheck?: boolean;
   }) {
+    const taken: { topic?: SchoolTopic } = {};
+    try {
+      return await this.generateArticle(opts, taken);
+    } catch (err) {
+      // Maktab mavzusi navbatdan olingan, lekin maqola yozilmadi (AI band va h.k.)
+      if (taken.topic && !(err instanceof BadRequestException))
+        await this.school.giveBack(taken.topic);
+      throw err;
+    }
+  }
+
+  private async generateArticle(
+    opts: Parameters<DraftsService['generate']>[0],
+    taken: { topic?: SchoolTopic },
+  ): Promise<Article> {
     const llm = this.getLlm();
     if (!llm) {
       throw new ServiceUnavailableException(
@@ -1712,6 +1756,7 @@ Javob faqat JSON: {"numbers": [n, ...]}`,
       opts.source,
       opts.skipCheck,
     );
+    taken.topic = picked.school?.queued;
     const sources = await this.gatherSources(picked.main, llm);
     // Mavzu berilgan, lekin "maktab uchun" tanlangan — fan keyin bo'limdan olinadi
     const school: SchoolMeta | undefined =
@@ -1825,6 +1870,7 @@ Javob faqat JSON: {"numbers": [n, ...]}`,
       categoryId: category?.id,
       authorId,
     } as any);
+    taken.topic = undefined; // maqola yaratildi — mavzu ishlatildi
     // Seriya rejasidan navbatga qo'yilgan mavzu bo'lsa — o'z qismiga biriktiriladi
     await this.series.attachQueued(topic, article.id);
     if (school) {
@@ -2475,7 +2521,7 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
   // ---------- Kunlik rejim ----------
 
   /** Keyingi tekshiruv: Toshkent 06:00 ga yoki ko'pi bilan 6 soatdan keyin */
-  private schedule(delay?: number) {
+  private schedule(delay?: number, maxWait = MAX_WAIT_MS) {
     if (this.timer) clearTimeout(this.timer);
     let wait = delay;
     if (wait === undefined) {
@@ -2484,7 +2530,7 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
       local.setUTCHours(DAILY_HOUR, 1, 0, 0);
       let next = local.getTime() - TASHKENT_OFFSET_MS;
       if (next <= now) next += 24 * 60 * 60 * 1000;
-      wait = Math.min(next - now, MAX_WAIT_MS);
+      wait = Math.min(next - now, maxWait);
     }
     this.timer = setTimeout(() => void this.dailyTick(), wait);
     this.timer.unref();
@@ -2506,7 +2552,65 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
     } catch (err: any) {
       this.logger.error(`Kunlik sport: ${err?.message}`);
     }
-    this.schedule();
+    this.schedule(undefined, await this.nextRetryWait().catch(() => MAX_WAIT_MS));
+  }
+
+  // ---------- Kunlik urinishlar (yozilmasa — bir soatdan keyin yana) ----------
+
+  private async attempts(key: string, today: string) {
+    try {
+      const v = JSON.parse((await this.getSetting(`${key}_retry`)) || 'null');
+      return v?.day === today
+        ? { n: Number(v.n) || 0, at: Number(v.at) || 0 }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Bugun hali urinilmagan yoki yiqilgan urinishdan keyin vaqt kelgan */
+  private async canAttempt(key: string, now: Date) {
+    const today = tashkentDay(now);
+    if ((await this.getSetting(key)) !== today) return true;
+    const r = await this.attempts(key, today);
+    return Boolean(r && r.n < MAX_ATTEMPTS && now.getTime() >= r.at);
+  }
+
+  /**
+   * Urinish yozishdan OLDIN belgilanadi: server o'rtada o'chib qolsa ham
+   * keyingi urinish qoladi. Muvaffaqiyatda endAttempt() tozalaydi.
+   */
+  private async beginAttempt(key: string, now: Date): Promise<number> {
+    const today = tashkentDay(now);
+    const n = ((await this.attempts(key, today))?.n ?? 0) + 1;
+    await this.setSetting(
+      `${key}_retry`,
+      JSON.stringify({ day: today, n, at: now.getTime() + RETRY_WAIT_MS }),
+    );
+    await this.setSetting(key, today);
+    return n;
+  }
+
+  private endAttempt(key: string) {
+    return this.setSetting(`${key}_retry`, '');
+  }
+
+  private retryNote(attempt: number) {
+    return attempt < MAX_ATTEMPTS
+      ? `\n\n⏳ Taxminan 1 soatdan keyin o'zi yana urinadi (${attempt}/${MAX_ATTEMPTS}).`
+      : `\n\nBugun ${MAX_ATTEMPTS} marta urinildi — ertaga davom etadi.`;
+  }
+
+  /** Kutilayotgan qayta urinish bo'lsa — shungacha (kamida 1 daqiqa) */
+  private async nextRetryWait(now = new Date()) {
+    const today = tashkentDay(now);
+    let wait = MAX_WAIT_MS;
+    for (const key of ['ai_last_run', 'kino_last_run', 'sport_last_run']) {
+      const r = await this.attempts(key, today);
+      if (r && r.n < MAX_ATTEMPTS)
+        wait = Math.min(wait, Math.max(r.at - now.getTime() + 1000, 60 * 1000));
+    }
+    return wait;
   }
 
   /** Bugun hali yozilmagan va soat 06:00 dan o'tgan bo'lsa — bitta qoralama */
@@ -2523,15 +2627,15 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
     this.dailyRunning = true;
     try {
       if ((await this.getSetting('ai_daily')) === 'off') return 'skipped';
-      if ((await this.getSetting('ai_last_run')) === today) return 'skipped';
+      if (!(await this.canAttempt('ai_last_run', now))) return 'skipped';
       const autoPublish = (await this.getSetting('ai_autopublish')) !== 'off';
       // Kuniga bitta maqola: sport kuni — sport, kino navbati bor — kino
       if ((await this.todaysSlot(now)) !== 'daily') return 'skipped';
       // Kech (masalan, server kechqurun qayta ishga tushdi) — ertaga
       if (autoPublish && local.getUTCHours() >= DAILY_LATEST_HOUR) return 'skipped';
-      // Bugungi urinish belgilanadi — xato bo'lsa ham kuniga bir marta
-      await this.setSetting('ai_last_run', today);
+      const attempt = await this.beginAttempt('ai_last_run', now);
       if (!autoPublish && (await this.pendingCount()) >= MAX_PENDING) {
+        await this.endAttempt('ai_last_run');
         const msg = `Ko'rib chiqilmagan ${MAX_PENDING} ta AI qoralama bor — yangisi yozilmadi`;
         await this.setSetting('ai_last_error', msg);
         await this.alerts.draftSkipped(
@@ -2557,12 +2661,14 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
       // → maktab → bo'limlar navbati (2026-12-13: qidiruvdan keladiganlar deyarli
       // hammasi maktab mavzulari — ular ikki baravar ko'p)
       let source: DraftSource | undefined = schoolDay ? 'school' : undefined;
+      let cycleBack: string | null = null;
       if (!topic && !weeklyKino && !schoolDay) {
         const CYCLE = ['search', 'school', 'school2', 'rotation'] as const;
         const cur = await this.getSetting('ai_next_source');
         const now = (CYCLE as readonly string[]).includes(cur ?? '')
           ? (cur as (typeof CYCLE)[number])
           : 'search';
+        cycleBack = now;
         source =
           now === 'rotation' ? undefined : now === 'school2' ? 'school' : now;
         await this.setSetting(
@@ -2585,6 +2691,7 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
             throw err;
           article = await this.generate({});
         }
+        await this.endAttempt('ai_last_run');
         if (autoPublish) {
           // O'zi chiqadi: bugun 09:00–23:00 oralig'ida tasodifiy vaqtda
           const at = DraftsService.randomPublishAt(
@@ -2616,10 +2723,13 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
           `${today}: ${topic ? `"${topic}" — ` : ''}${err?.message ?? 'xato'}`,
         );
         await this.alerts.draftFailed(
-          String(err?.message ?? 'xato'),
+          `${String(err?.message ?? 'xato')}${this.retryNote(attempt)}`,
           topic,
           true,
         );
+        // Qayta urinish shu manbadan boshlansin (navbat bir qadam sakrab ketmasin)
+        if (cycleBack && attempt < MAX_ATTEMPTS)
+          await this.setSetting('ai_next_source', cycleBack);
         // Topilmagan mavzu navbatni to'sib qo'ymasin
         if (topic && err instanceof BadRequestException) {
           await this.removeTopic(topic);

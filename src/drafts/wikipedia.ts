@@ -20,13 +20,33 @@ export interface WikiSource {
   text: string;
 }
 
+// Wikipedia band bo'lsa — qisqa kutib qayta so'raymiz
+const BUSY_DELAYS_MS = [1500, 4000, 8000];
+
 async function getJson(url: string): Promise<any> {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': UA, Accept: 'application/json' },
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!res.ok) throw new Error(`Wikipedia HTTP ${res.status}`);
-  return res.json();
+  for (let i = 0; ; i++) {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA, Accept: 'application/json' },
+      signal: AbortSignal.timeout(20000),
+    });
+    let problem: string;
+    let busy: boolean;
+    if (res.ok) {
+      const j: any = await res.json();
+      // API xatosi HTTP 200 bilan keladi ("cirrussearch-too-busy-error").
+      // Bu "mavzu topilmadi" EMAS — aks holda yaxshi mavzu navbatdan o'chadi
+      if (!j?.error) return j;
+      problem = `Wikipedia: ${j.error.code ?? 'xato'}`;
+      busy = /busy|ratelimit|maxlag|timeout|unavailable/i.test(
+        String(j.error.code),
+      );
+    } else {
+      problem = `Wikipedia HTTP ${res.status}`;
+      busy = res.status === 429 || res.status >= 500;
+    }
+    if (!busy || i >= BUSY_DELAYS_MS.length) throw new Error(problem);
+    await new Promise((r) => setTimeout(r, BUSY_DELAYS_MS[i]));
+  }
 }
 
 const api = (lang: string, params: Record<string, string>) =>

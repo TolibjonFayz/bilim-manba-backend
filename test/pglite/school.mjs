@@ -150,7 +150,13 @@ const n0 = prompts.length, bk = await school.refill(5), bq = await school.queue(
 check("darslik: navbat AI'siz to'ladi, fanlar navbatma-navbat", prompts.length === n0 && bk.length === 5 && bk.map((t) => t.subject).join() === "Tarix,Fizika,Tarix,Fizika,Tarix", JSON.stringify(bk.map((t) => t.title)));
 check("darslik: maqolasi bor va ishlatilgan mavzu olinmaydi", !bk.some((t) => t.title === "Kushon davlati" || t.title === "Afinada demokratiya"));
 check("darslik: navbatdagi bir xil manba takrorlanmaydi", bq.filter((t) => sourceKey(t.topic) === "babylonia").length === 1 && bq.at(-1).title === "Boshqa" && bq.length === 6, JSON.stringify(bq.map((t) => t.title)));
-check("darslik: navbatdagi mavzu to'liq havola bilan", (await school.nextTopic()).topic === "https://en.wikipedia.org/wiki/Babylonia");
+const nb = await school.nextTopic();
+check("darslik: navbatdagi mavzu to'liq havola bilan", nb.topic === "https://en.wikipedia.org/wiki/Babylonia");
+await school.giveBack(nb);
+check("maqola yozilmasa mavzu navbat boshiga qaytadi", (await school.queue())[0].title === "Bobil podsholigi" && !(await school.getJson("school_used", [])).some((u) => /babylonia/.test(u)) && (await school.queue()).length === 6);
+const before = (await school.queue()).map((t) => t.title);
+const after = (await school.queueAction("refill")).map((t) => t.title);
+check("admin 'Yangi mavzular': tartib buzilmaydi, yangilari oxirida, takrorsiz", after.length === before.length + 20 && before.every((t, i) => after[i] === t) && new Set(after).size === after.length, `${before.length} → ${after.length}`);
 for (const x of [ipak, kushon, kd]) { await db.query(`DELETE FROM school_articles WHERE "articleId" = $1`, [x.id]); await db.query(`UPDATE articles SET status = 'draft' WHERE id = $1`, [x.id]); }
 school.demandProvider = undefined;
 

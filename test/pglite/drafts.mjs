@@ -64,7 +64,7 @@ const factCalls = [];
 drafts.factCheck.llmOverride = { name: "fake", sourceBudget: 30000, json: async (sys, user) => { factCalls.push(user); return JSON.stringify({ issues: [] }); } };
 
 // Soxta Gemini: global fetch orqali (Gemini provayderining o'zi ham tekshiriladi)
-let demandReqs = [], relatedReqs = [], topicChecks = [], autoReqs = [], badTopicNext = false, groqCalls = [], geminiReqs = [], visionReqs = [], titleReqs = [], wikiDown = false, gem503 = 1, pexelsReqs = [], safetyReqs = [], safetyRejectFirst = false, rankFail = false, adultNext = false, emptyRanks = 0, broaderReqs = [];
+let demandReqs = [], relatedReqs = [], topicChecks = [], autoReqs = [], badTopicNext = false, groqCalls = [], geminiReqs = [], visionReqs = [], titleReqs = [], wikiDown = false, gem503 = 1, pexelsReqs = [], safetyReqs = [], safetyRejectFirst = false, rankFail = false, adultNext = false, emptyRanks = 0, broaderReqs = []; let wikiBusy = 0;
 const gem = (obj) => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(obj) }] } }] }), { status: 200, headers: { "content-type": "application/json" } });
 // Hamma soxta rasm so'rovlariga beriladigan haqiqiy JPEG (1600x900)
 // (shovqinli — haqiqiy suratdek bir necha yuz KB chiqadi)
@@ -74,6 +74,7 @@ if (!REAL) {
   globalThis.fetch = async (url, init) => {
     if (String(url).startsWith("https://r2.example/articles/")) { const f = String(url).split("/").pop(); const u = uploads.find((x) => x.filename === f); return new Response(JSON.stringify(u?.obj ?? {}), { headers: { "content-type": "application/json" } }); }
     if (String(url) === "https://r2.example/style.json") return new Response(JSON.stringify({ message: "<p>USLUB-NAMUNASI: Bir kuni ertalab olimlar g'alati signal qabul qilishdi.</p>" }), { headers: { "content-type": "application/json" } });
+    if (wikiBusy > 0 && String(url).includes("list=search")) { wikiBusy--; return new Response(JSON.stringify({ error: { code: "cirrussearch-too-busy-error", info: "busy" } }), { status: 200 }); }
     if (wikiDown && String(url).includes("wikipedia.org")) throw new TypeError("fetch failed (test: tarmoq yo'q)");
     if (String(url).startsWith("https://api.pexels.com/")) {
       pexelsReqs.push({ url: String(url), auth: init?.headers?.Authorization });
@@ -330,6 +331,41 @@ if (!REAL) {
   const sRow = (await db.query(`SELECT subject, grade FROM school_articles WHERE "articleId" = $1`, [sch.id])).rows[0];
   check("maktab: qoralama fan va sinf bilan belgilandi, bo'lim Fan", sRow?.subject === "Fan" && sRow.grade === 6 && sch.categoryId === fan.id, JSON.stringify(sRow));
   // Mavzu berilgan + "maktab uchun" → o'quvchi uslubi, fan bo'limdan
+  // Wikipedia "band" javobi "mavzu yo'q" degani emas
+  {
+    const { findSource, WikiNotFoundError } = require(BE + "dist/drafts/wikipedia");
+    wikiBusy = 1;
+    const s = await findSource("Photosynthesis");
+    check("Wikipedia bir marta band → qayta so'raldi, topildi", s.title === "Photosynthesis" && wikiBusy === 0, s.title);
+    wikiBusy = 99;
+    const e = await findSource("Photosynthesis").catch((x) => x);
+    wikiBusy = 0;
+    check("Wikipedia doim band → xato, lekin 'topilmadi' emas", e instanceof Error && !(e instanceof WikiNotFoundError) && /busy/.test(e.message), e?.message);
+  }
+  // AI yiqilsa: mavzu navbatga qaytadi, bir soatdan keyin yana urinadi (kuniga ko'pi bilan 3 marta)
+  {
+    await drafts.setSetting("ai_autopublish", "on");
+    await drafts.setSetting("school_days", "[2]"); // 2026-11-03 — seshanba
+    const T = { title: "Hujayra", topic: "https://en.wikipedia.org/wiki/Photosynthesis", subject: "Fan", grade: 7 };
+    await drafts.school.setJson("school_queue", [T]);
+    const notes = []; const df0 = drafts.alerts.draftFailed; drafts.alerts.draftFailed = async (e) => { notes.push(e); return true; };
+    const w0 = drafts.write; let writes = 0;
+    drafts.write = async () => { writes++; throw new Error("AI band (test)"); };
+    const run = (s) => drafts.runDailyIfDue(new Date(s));
+    const f1 = await run("2026-11-03T02:00:00Z"), q1 = await drafts.school.queue();
+    check("AI yiqildi: mavzu navbatga qaytdi", f1 === "failed" && q1[0]?.title === "Hujayra" && q1.length === 1, JSON.stringify(q1));
+    check("AI yiqildi: bir soat o'tmaguncha qayta urinmaydi", (await run("2026-11-03T02:40:00Z")) === "skipped" && writes === 1);
+    const wait = await drafts.nextRetryWait(new Date("2026-11-03T02:40:00Z"));
+    check("taymer qayta urinish vaqtiga qo'yiladi (20 daqiqa)", Math.abs(wait - 20 * 60000) < 5000, String(wait));
+    const f2 = await run("2026-11-03T03:01:00Z"), f3 = await run("2026-11-03T04:02:00Z"), f4 = await run("2026-11-03T05:03:00Z");
+    check("kuniga ko'pi bilan 3 urinish", f2 === "failed" && f3 === "failed" && f4 === "skipped" && writes === 3 && /1\/3/.test(notes[0]) && /ertaga/.test(notes[2]), [f2, f3, f4, writes].join());
+    drafts.write = w0;
+    const ok = await run("2026-11-10T02:00:00Z");
+    check("keyingi kuni mavzu yozildi, qayta urinish tozalandi", ok === "done" && (await drafts.school.queue()).length === 0 && (await drafts.getSetting("ai_last_run_retry")) === "" && (await run("2026-11-10T06:00:00Z")) === "skipped", `${ok} ${(await drafts.getSettings()).lastError}`);
+    drafts.alerts.draftFailed = df0;
+    await drafts.setSetting("school_days", "[]"); await drafts.setSetting("ai_autopublish", "off");
+    await db.query(`UPDATE articles SET status='published', "scheduledAt"=NULL WHERE source = $1`, [AI_SOURCE]);
+  }
   const nS2 = groqCalls.length;
   const sch2 = await drafts.generate({ topic: "Qora tuynuk", source: "school" });
   check("maktab (mavzu bilan): o'quvchi uslubi va belgilash (sinfsiz)", groqCalls.slice(nS2).some((c) => /O'quvchilar uchun/.test(c.messages[0].content)) && (await db.query(`SELECT grade FROM school_articles WHERE "articleId" = $1`, [sch2.id])).rows[0]?.grade === null);

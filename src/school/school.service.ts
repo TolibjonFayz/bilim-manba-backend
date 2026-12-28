@@ -406,7 +406,8 @@ export class SchoolService {
   /** Admin: mavzuni birinchi qilish, o'chirish (AI qayta taklif qilmaydi) yoki to'ldirish */
   async queueAction(action: unknown, topic?: unknown) {
     if (action === 'refill') {
-      const added = await this.refill();
+      // Admin qo'ygan tartib buzilmasin: yangilari navbat oxiriga
+      const added = await this.refill(REFILL, true);
       if (!added.length)
         throw new BadRequestException(
           "AI yangi mavzu bermadi. Birozdan keyin qayta urinib ko'ring.",
@@ -446,6 +447,21 @@ export class SchoolService {
     return next;
   }
 
+  /** Maqola yozilmadi — mavzu navbat boshiga qaytadi */
+  async giveBack(t: SchoolTopic) {
+    const key = sourceKey(t.topic);
+    const list = await this.queue();
+    await this.setJson(QUEUE_KEY, [
+      t,
+      ...list.filter((x) => sourceKey(x.topic) !== key),
+    ]);
+    const used = await this.getJson<string[]>(USED_KEY, []);
+    await this.setJson(
+      USED_KEY,
+      used.filter((u) => sourceKey(u) !== key),
+    );
+  }
+
   /**
    * Qidiruvda talab bor, saytda maqolasi kam sinf-fanlar (eng ko'pi 8 ta):
    * "10-sinf Informatika — 384 ko'rinish, saytda 1 ta maqola"
@@ -480,10 +496,13 @@ export class SchoolService {
   private async bookTopics(
     focus: SchoolDemand[],
     count: number,
+    skipQueued = false,
   ): Promise<SchoolTopic[]> {
     const used = new Set(
       (await this.getJson<string[]>(USED_KEY, [])).map(sourceKey),
     );
+    if (skipQueued)
+      for (const t of await this.queue()) used.add(sourceKey(t.topic));
     const lists: SchoolTopic[][] = [];
     for (const f of focus) {
       const missing = new Set(
@@ -506,6 +525,15 @@ export class SchoolService {
     return out;
   }
 
+  /** Yangilari oxirida, navbatda borlari o'z joyida */
+  private async append(list: SchoolTopic[]) {
+    const old = await this.queue();
+    const keys = new Set(old.map((t) => sourceKey(t.topic)));
+    const added = list.filter((t) => !keys.has(sourceKey(t.topic)));
+    await this.setJson(QUEUE_KEY, [...old, ...added]);
+    return added;
+  }
+
   /** Yangilari boshida, navbatdagi eskilari keyin (takrorlanmasdan) */
   private async prepend(list: SchoolTopic[]) {
     const old = await this.queue();
@@ -517,11 +545,12 @@ export class SchoolService {
   }
 
   /** Saytda hali yo'q maktab mavzulari: avval darslikdan (AI'siz), tugasa — AI */
-  async refill(count = REFILL): Promise<SchoolTopic[]> {
+  async refill(count = REFILL, atEnd = false): Promise<SchoolTopic[]> {
     const focus = await this.demandFocus();
-    const book = await this.bookTopics(focus, count);
+    const book = await this.bookTopics(focus, count, atEnd);
     if (book.length) {
-      await this.prepend(book);
+      if (atEnd) await this.append(book);
+      else await this.prepend(book);
       this.logger.log(`Maktab navbati: darslikdan ${book.length} ta mavzu`);
       return book;
     }
@@ -588,7 +617,8 @@ Javob faqat JSON: {"topics": [{"title": "...", "topic": "...", "subject": "...",
       this.logger.warn(`Maktab mavzulari tuzilmadi: ${err?.message}`);
       return [];
     }
-    await this.prepend(list);
+    if (atEnd) list = await this.append(list);
+    else await this.prepend(list);
     this.logger.log(
       `Maktab navbati to'ldirildi: ${list.length} ta mavzu${focus.length ? ` (qidiruv talabi: ${focus.map((f) => `${f.grade}-${f.subject}`).join(', ')})` : ''}`,
     );
