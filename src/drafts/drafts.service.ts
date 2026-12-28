@@ -85,6 +85,12 @@ const SPORT_PUBLISH_HOUR = 20;
 /** Sport kunlari (ISO: 1 = dushanba … 7 = yakshanba) — shu kunlari kunlik maqola o'rnida sport */
 const SPORT_DEFAULT_DAYS = [2, 4, 6];
 /**
+ * Maktab kunlari (seshanba, payshanba): kunlik maqola albatta maktab mavzusi.
+ * 2026-12-28: AI seriyalari navbatni band qilib, maktab mavzulariga navbat
+ * kelmay qolgan edi, Google kliklarining yarmidan ko'pi esa shulardan.
+ */
+const SCHOOL_DEFAULT_DAYS = [2, 4];
+/**
  * Kunlik maqola avtomatik chop etiladi (2026-12-10, admin so'rovi: "esimdan
  * chiqib qoladi"): Toshkent vaqti bilan shu oraliqda tasodifiy vaqtda.
  * Kech yozilsa (server qayta ishga tushdi) — ertaga.
@@ -794,6 +800,18 @@ Telegram: ${res?.telegram ? '✅' : '—'} · Instagram: ${res?.instagram ? '✅
     if (from >= to) return new Date(from);
     const t = from + Math.floor(rnd() * (to - from));
     return new Date(Math.floor(t / 60000) * 60000);
+  }
+
+  /** Bugun maktab kunimi (app_settings school_days, bo'lmasa — standart) */
+  private async isSchoolDay(now: Date): Promise<boolean> {
+    let days = SCHOOL_DEFAULT_DAYS;
+    try {
+      const v = JSON.parse((await this.getSetting('school_days')) ?? 'null');
+      if (Array.isArray(v)) days = v.map(Number);
+    } catch {
+      /* standart */
+    }
+    return days.includes(DraftsService.isoWeekday(now));
   }
 
   private async sportDays(): Promise<number[]> {
@@ -2512,14 +2530,16 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
       }
       // Haftalik kino: bugungi maqola kino haqida (qo'shimcha emas — kuniga
       // baribir bitta). Mavzular navbati ertadan davom etadi
-      const weeklyKino = await this.weeklyKinoDue(now);
-      const topics = weeklyKino ? [] : await this.getTopics();
+      // Maktab kuni: seriya, navbat va kino ertaga suriladi
+      const schoolDay = await this.isSchoolDay(now);
+      const weeklyKino = schoolDay ? null : await this.weeklyKinoDue(now);
+      const topics = weeklyKino || schoolDay ? [] : await this.getTopics();
       const topic = topics[0];
       // Navbat bo'sh: kunma-kun navbat bilan — Google qidiruv talabi → maktab
       // → maktab → bo'limlar navbati (2026-12-13: qidiruvdan keladiganlar deyarli
       // hammasi maktab mavzulari — ular ikki baravar ko'p)
-      let source: DraftSource | undefined;
-      if (!topic && !weeklyKino) {
+      let source: DraftSource | undefined = schoolDay ? 'school' : undefined;
+      if (!topic && !weeklyKino && !schoolDay) {
         const CYCLE = ['search', 'school', 'school2', 'rotation'] as const;
         const cur = await this.getSetting('ai_next_source');
         const now = (CYCLE as readonly string[]).includes(cur ?? '')
@@ -2643,6 +2663,9 @@ To'liq yaxshilangan versiyani qaytar (faqat o'zgargan joylarni emas).`;
       const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
       const html = String(((await res.json()) as any)?.message ?? '');
       if (html.length < 500) throw new BadRequestException('Maqola matni topilmadi');
+      // Ikkinchi boyitish bir xil gaplarni takrorlaydi (2026-12-28, "Intiho")
+      if (/raladigan savollar\s*<\/h2>/i.test(html))
+        throw new BadRequestException('Bu maqola avval boyitilgan');
       const title = String(article.get('title') ?? '');
       let source: WikiSource | null = null;
       try {

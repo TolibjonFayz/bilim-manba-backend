@@ -123,6 +123,7 @@ await admin.createCategory({ name: "Sport", slug: "Sport" });
 // Bu to'plam qo'lda tasdiqlanadigan oqimni sinaydi (avtomatik chop etish va sport kunlari — kino.mjs da)
 await drafts.updateSettings({ autoPublish: false });
 await drafts.updateSportSettings({ daily: false });
+await db.query(`INSERT INTO app_settings (key, value) VALUES ('school_days', '[]') ON CONFLICT (key) DO UPDATE SET value = '[]'`);
 const fan = await admin.createCategory({ name: "Fan", slug: "Fan haqida" });
 const [u] = await db.query(`INSERT INTO users ("fullName", email, password, role, "createdAt", "updatedAt") VALUES ('Admin','a@b.c','x','admin',now(),now()) RETURNING id`).then((r) => r.rows);
 // Uslub namunasi uchun: eng ko'p o'qilgan (AI yozmagan) maqola; source NULL ham bo'lishi mumkin

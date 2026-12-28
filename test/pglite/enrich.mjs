@@ -98,7 +98,12 @@ check("boyitish: AI'ga so'rovlar (takrorsiz), mavjud matn va qoidalar berildi", 
 const st = await drafts.enrichStatus("mariana");
 check("holat: done, qo'shilganlar soni", st.state === "done" && st.sections === 2 && st.faq === 2 && st.queries.length === 2, JSON.stringify(st));
 
+// Avval boyitilgan maqola qayta boyitilmaydi
+let again = null; try { await drafts.enrichArticle("mariana", ["x"]); } catch (e) { again = e; }
+check("ikkinchi boyitish rad etiladi, matn o'zgarmaydi", again?.status === 400 && /avval boyitilgan/.test(again.message) && uploads.length === 1);
+
 // Xato: AI bo'sh javob → failed holati, maqola o'zgarmaydi
+contents[after.content] = longText;
 drafts.llmOverride.json = async () => JSON.stringify({ sections: [], faq: [] });
 let err = null; try { await drafts.enrichArticle("mariana", ["x"]); } catch (e) { err = e; }
 const after2 = (await db.query(`SELECT content FROM articles WHERE id = $1`, [art.id])).rows[0];
